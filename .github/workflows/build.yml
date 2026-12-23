@@ -1,0 +1,46 @@
+name: Build and validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: command -v ninja || brew install ninja
+
+      - name: Configure
+        run: cmake --preset release
+
+      - name: Build
+        run: cmake --build --preset release
+
+      - name: Unit tests
+        run: ctest --preset release
+
+      - name: Validate with auval
+        run: |
+          killall -9 AudioComponentRegistrar || true
+          auval -strict -v aufx Mxch Midp
+
+      - name: Validate with pluginval
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/pluginval.zip" \
+            https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/pluginval.app/Contents/MacOS/pluginval" \
+            --strictness-level 10 --timeout-ms 60000 \
+            --validate "$HOME/Library/Audio/Plug-Ins/Components/MixCoach.component"
