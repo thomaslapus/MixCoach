@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest supported macOS")
 
-project(MixCoach VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
+project(MixCoach VERSION 0.2.0 LANGUAGES C CXX OBJC OBJCXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,8 @@ FetchContent_Declare(JUCE
     GIT_TAG 8.0.10
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
+
+add_subdirectory(DSP)
 
 juce_add_plugin(MixCoach
     PRODUCT_NAME "MixCoach"
@@ -39,6 +41,7 @@ target_compile_definitions(MixCoach PUBLIC
 
 target_link_libraries(MixCoach
     PRIVATE
+        MixCoachDSP
         juce::juce_audio_utils
     PUBLIC
         juce::juce_recommended_config_flags
