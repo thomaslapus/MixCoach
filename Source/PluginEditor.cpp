@@ -1,69 +1,91 @@
 #include "PluginEditor.h"
 
-#include <cmath>
-
 namespace
 {
-const juce::Colour background { 0xff14181d };
-const juce::Colour panel      { 0xff1f262e };
-const juce::Colour track      { 0xff2d3742 };
-const juce::Colour text       { 0xfff2f5f7 };
-const juce::Colour dimText    { 0xffa3b0bc };
-const juce::Colour level      { 0xff3fc1b0 };
-const juce::Colour warning    { 0xffff6b5e };
-
-constexpr float barMinimum = -60.0f;
-constexpr float barMaximum = 3.0f;
-
-juce::String format (float value)
-{
-    return std::isfinite (value) ? juce::String (value, 1) : juce::String ("--");
+constexpr auto audioFiles = "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.m4a;*.aac;*.caf;*.ogg";
 }
+
+MixCoachEditor::LevelControl::LevelControl (MixCoachEditor& editor, const char* id, const juce::String& name,
+                                            const juce::String& unit, const juce::String& help)
+    : label ({}, name),
+      attachment (editor.mixCoach.parameters, id, slider)
+{
+    label.setColour (juce::Label::textColourId, theme::dimText);
+    label.setJustificationType (juce::Justification::centredRight);
+    label.setFont (theme::font (13.0f));
+    editor.addAndMakeVisible (label);
+
+    slider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 90, 26);
+    slider.setTextValueSuffix (" " + unit);
+    slider.setColour (juce::Slider::backgroundColourId, theme::panel);
+    slider.setColour (juce::Slider::trackColourId, theme::track);
+    slider.setColour (juce::Slider::textBoxTextColourId, theme::text);
+    slider.setColour (juce::Slider::textBoxOutlineColourId, theme::track);
+    slider.setTooltip (help);
+    slider.setTitle (name);
+    editor.addAndMakeVisible (slider);
 }
 
 MixCoachEditor::MixCoachEditor (MixCoachProcessor& processorToEdit)
     : AudioProcessorEditor (processorToEdit),
       mixCoach (processorToEdit),
-      limitAttachment (processorToEdit.parameters, MixCoachProcessor::peakLimitId, limitSlider)
+      target (*this, MixCoachProcessor::loudnessTargetId, "Target", "LUFS", "The integrated loudness you are aiming for"),
+      limit (*this, MixCoachProcessor::peakLimitId, "Peak limit", "dBTP", "Warn when the true peak goes above this level")
 {
-    resetButton.setColour (juce::TextButton::buttonColourId, track);
-    resetButton.setColour (juce::TextButton::textColourOffId, text);
+    for (auto* button : { &mixButton, &referenceButton, &loadButton, &resetButton })
+    {
+        button->setColour (juce::TextButton::buttonColourId, theme::panel);
+        button->setColour (juce::TextButton::textColourOffId, theme::text);
+        button->setColour (juce::TextButton::textColourOnId, theme::background);
+        addAndMakeVisible (button);
+    }
+
+    mixButton.setColour (juce::TextButton::buttonOnColourId, theme::mix);
+    mixButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    mixButton.setTooltip ("Hear your mix");
+    mixButton.onClick = [this] { mixCoach.setListeningToReference (false); refresh(); };
+
+    referenceButton.setColour (juce::TextButton::buttonOnColourId, theme::reference);
+    referenceButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    referenceButton.setTooltip ("Hear the reference at the same loudness as your mix");
+    referenceButton.onClick = [this] { mixCoach.setListeningToReference (true); refresh(); };
+
+    loadButton.onClick = [this] { chooseReference(); };
+
     resetButton.setTooltip ("Clear all readings and start measuring again");
     resetButton.onClick = [this]
     {
         mixCoach.requestReset();
         displayedPeak = MeterReadings::silence;
+        framesUntilCoach = 0;
         refresh();
     };
-    addAndMakeVisible (resetButton);
 
-    limitLabel.setColour (juce::Label::textColourId, dimText);
-    limitLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (limitLabel);
+    for (auto* view : std::initializer_list<juce::Component*> { &levels, &spectrum, &stereo, &timeline, &coachView })
+        addAndMakeVisible (view);
 
-    limitSlider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 90, 26);
-    limitSlider.setTextValueSuffix (" dBTP");
-    limitSlider.setColour (juce::Slider::backgroundColourId, panel);
-    limitSlider.setColour (juce::Slider::trackColourId, track);
-    limitSlider.setColour (juce::Slider::textBoxTextColourId, text);
-    limitSlider.setColour (juce::Slider::textBoxOutlineColourId, track);
-    limitSlider.setTooltip ("Warn when the true peak goes above this level");
-    limitSlider.onValueChange = [this] { repaint(); };
-    addAndMakeVisible (limitSlider);
-
-    setSize (560, 340);
+    setResizable (true, true);
+    setResizeLimits (900, 660, 1800, 1320);
+    setSize (980, 700);
     refresh();
     startTimerHz (framesPerSecond);
 }
 
-float MixCoachEditor::getPeakLimit() const
+MixCoachEditor::~MixCoachEditor()
 {
-    return mixCoach.parameters.getRawParameterValue (MixCoachProcessor::peakLimitId)->load();
+    // Without the window there would be no sign that the reference is playing.
+    mixCoach.setListeningToReference (false);
+}
+
+float MixCoachEditor::getParameter (const char* id) const
+{
+    return mixCoach.parameters.getRawParameterValue (id)->load();
 }
 
 void MixCoachEditor::refresh()
 {
-    readings = mixCoach.getReadings();
+    auto readings = mixCoach.getReadings();
+    const auto reference = mixCoach.getReference();
 
     // Some hosts stop calling plug-ins when playback stops. Clear the live
     // values then, but keep the totals so they can still be read.
@@ -72,102 +94,124 @@ void MixCoachEditor::refresh()
     lastBlockCount = blockCount;
 
     if (framesWithoutAudio > framesPerSecond / 2)
-        readings.momentary = readings.shortTerm = MeterReadings::silence;
+    {
+        readings.momentary = readings.shortTerm = readings.correlation = readings.width = MeterReadings::silence;
+        readings.spectrum.fill (0);
+    }
 
     // Jump up to new peaks at once, then fall at 20 dB per second.
-    const auto fallen = displayedPeak - 20.0f / framesPerSecond;
-    displayedPeak = juce::jmax (mixCoach.takeRecentTruePeak(), fallen);
+    displayedPeak = juce::jmax (mixCoach.takeRecentTruePeak(), displayedPeak - 20.0f / framesPerSecond);
 
-    if (displayedPeak < barMinimum)
+    if (displayedPeak < -60.0f)
         displayedPeak = MeterReadings::silence;
 
-    repaint();
+    const auto isReady = reference.status == MixCoachProcessor::ReferenceStatus::ready;
+    const auto isListening = isReady && mixCoach.isListeningToReference();
+    mixButton.setToggleState (! isListening, juce::dontSendNotification);
+    referenceButton.setToggleState (isListening, juce::dontSendNotification);
+    referenceButton.setEnabled (isReady);
+
+    if (std::exchange (showingBanner, isListening) != isListening)
+    {
+        resized();
+        repaint();
+    }
+
+    levels.update (readings, displayedPeak, getParameter (MixCoachProcessor::peakLimitId));
+    spectrum.update (readings, reference);
+    stereo.update (readings);
+
+    if (--framesUntilCoach <= 0)
+    {
+        framesUntilCoach = framesPerSecond;
+        updateCoach (readings, reference);
+    }
+}
+
+void MixCoachEditor::updateCoach (const MeterReadings& readings, const MixCoachProcessor::ReferenceInfo& reference)
+{
+    mixcoach::CoachInput input;
+    input.mix = readings.getProfile();
+    input.reference = reference.track != nullptr ? &reference.track->profile : nullptr;
+    input.timeline = mixCoach.getTimeline();
+    input.peakLimit = static_cast<double> (getParameter (MixCoachProcessor::peakLimitId));
+    input.loudnessTarget = static_cast<double> (getParameter (MixCoachProcessor::loudnessTargetId));
+
+    coachView.update (coach.evaluate (input), readings.measuredSeconds, reference.track != nullptr);
+    timeline.update (std::move (input.timeline), getParameter (MixCoachProcessor::peakLimitId));
+}
+
+void MixCoachEditor::chooseReference()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a reference song",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory), audioFiles);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& finished)
+    {
+        if (finished.getResult() != juce::File())
+            mixCoach.setReferenceFile (finished.getResult());
+    });
+}
+
+bool MixCoachEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    const juce::WildcardFileFilter filter (audioFiles, {}, {});
+    return files.size() == 1 && filter.isFileSuitable (juce::File (files[0]));
+}
+
+void MixCoachEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    mixCoach.setReferenceFile (juce::File (files[0]));
 }
 
 void MixCoachEditor::resized()
 {
-    auto header = getLocalBounds().reduced (16).removeFromTop (28);
-    resetButton.setBounds (header.removeFromRight (72));
-    header.removeFromRight (12);
-    limitSlider.setBounds (header.removeFromRight (100));
-    limitLabel.setBounds (header.removeFromRight (90));
+    constexpr int gap = 12;
+    auto area = getLocalBounds().reduced (16);
+
+    auto header = area.removeFromTop (28);
+    header.removeFromLeft (116);
+    mixButton.setBounds (header.removeFromLeft (58));
+    referenceButton.setBounds (header.removeFromLeft (88));
+    header.removeFromLeft (gap);
+    loadButton.setBounds (header.removeFromLeft (126));
+    resetButton.setBounds (header.removeFromRight (60));
+    header.removeFromRight (gap);
+    limit.slider.setBounds (header.removeFromRight (92));
+    limit.label.setBounds (header.removeFromRight (74));
+    target.slider.setBounds (header.removeFromRight (96));
+    target.label.setBounds (header.removeFromRight (56));
+
+    area.removeFromTop (showingBanner ? 36 : gap);
+
+    coachView.setBounds (area.removeFromBottom (juce::jmax (166, area.getHeight() * 26 / 100)));
+    area.removeFromBottom (gap);
+    timeline.setBounds (area.removeFromBottom (juce::jmax (116, area.getHeight() * 28 / 100)));
+    area.removeFromBottom (gap);
+
+    levels.setBounds (area.removeFromLeft (juce::jlimit (210, 300, area.getWidth() * 23 / 100)));
+    area.removeFromLeft (gap);
+    stereo.setBounds (area.removeFromRight (juce::jlimit (170, 240, area.getWidth() * 22 / 100)));
+    area.removeFromRight (gap);
+    spectrum.setBounds (area);
 }
 
 void MixCoachEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (background);
+    g.fillAll (theme::background);
     auto area = getLocalBounds().reduced (16);
 
-    g.setColour (text);
-    g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+    g.setColour (theme::text);
+    g.setFont (theme::font (20.0f, true));
     g.drawText ("MixCoach", area.removeFromTop (28), juce::Justification::centredLeft);
-    area.removeFromTop (14);
 
-    const auto limit = getPeakLimit();
-    const auto overLimit = readings.maximumTruePeak > limit;
-
-    auto tiles = area.removeFromTop (122);
-    auto left = tiles.removeFromLeft ((tiles.getWidth() - 12) / 2);
-    tiles.removeFromLeft (12);
-
-    drawTile (g, left, "Integrated loudness", readings.integrated, "LUFS", "Since last reset", false);
-    drawTile (g, tiles, "Highest true peak", readings.maximumTruePeak, "dBTP",
-              ! std::isfinite (readings.maximumTruePeak) ? juce::String ("Since last reset")
-                  : overLimit ? "Over limit by " + juce::String (readings.maximumTruePeak - limit, 1) + " dB"
-                              : juce::String ("Within limit"),
-              overLimit);
-
-    area.removeFromTop (14);
-    const auto rowHeight = area.getHeight() / 3;
-
-    drawBar (g, area.removeFromTop (rowHeight), "Momentary", readings.momentary, "LUFS", false);
-    drawBar (g, area.removeFromTop (rowHeight), "Short-term", readings.shortTerm, "LUFS", false);
-    drawBar (g, area.removeFromTop (rowHeight), "True peak", displayedPeak, "dBTP", displayedPeak > limit);
-}
-
-void MixCoachEditor::drawTile (juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title,
-                               float value, const juce::String& unit, const juce::String& note, bool warn) const
-{
-    g.setColour (panel);
-    g.fillRoundedRectangle (bounds.toFloat(), 8.0f);
-
-    auto area = bounds.reduced (14, 10);
-    g.setColour (dimText);
-    g.setFont (juce::FontOptions (14.0f));
-    g.drawText (title, area.removeFromTop (18), juce::Justification::centredLeft);
-
-    auto noteArea = area.removeFromBottom (18);
-    g.setColour (warn ? warning : dimText);
-    g.drawText (note, noteArea, juce::Justification::centredLeft);
-
-    g.setColour (dimText);
-    g.drawText (unit, area.removeFromRight (44).withTrimmedBottom (12), juce::Justification::bottomRight);
-
-    g.setColour (warn ? warning : text);
-    g.setFont (juce::FontOptions (46.0f, juce::Font::bold));
-    g.drawText (format (value), area, juce::Justification::centredLeft);
-}
-
-void MixCoachEditor::drawBar (juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title,
-                              float value, const juce::String& unit, bool warn) const
-{
-    g.setFont (juce::FontOptions (14.0f));
-    g.setColour (dimText);
-    g.drawText (title, bounds.removeFromLeft (84), juce::Justification::centredLeft);
-    g.drawText (unit, bounds.removeFromRight (42), juce::Justification::centredRight);
-
-    g.setColour (warn ? warning : text);
-    g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
-    g.drawText (format (value), bounds.removeFromRight (58), juce::Justification::centredRight);
-
-    const auto bar = bounds.withSizeKeepingCentre (bounds.getWidth(), 14).toFloat();
-    g.setColour (track);
-    g.fillRoundedRectangle (bar, 4.0f);
-
-    if (value > barMinimum)
+    if (showingBanner)
     {
-        const auto proportion = juce::jlimit (0.0f, 1.0f, (value - barMinimum) / (barMaximum - barMinimum));
-        g.setColour (warn ? warning : level);
-        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * proportion), 4.0f);
+        const auto banner = area.removeFromTop (30).withTrimmedTop (6);
+        g.setColour (theme::reference);
+        g.fillRoundedRectangle (banner.toFloat(), 4.0f);
+        g.setColour (theme::background);
+        g.setFont (theme::font (13.0f, true));
+        g.drawText ("You are hearing the reference, not your mix. The meters still show your mix.", banner, juce::Justification::centred);
     }
 }

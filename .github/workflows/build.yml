@@ -23,13 +23,13 @@ jobs:
         run: command -v ninja || brew install ninja
 
       - name: Configure
-        run: cmake --preset release
+        run: cmake --preset release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
       - name: Build
         run: cmake --build --preset release
 
       - name: Unit tests
-        run: ctest --preset release
+        run: ctest --preset release --parallel 3
 
       - name: Validate with auval
         run: |
@@ -44,3 +44,12 @@ jobs:
           "$RUNNER_TEMP/pluginval.app/Contents/MacOS/pluginval" \
             --strictness-level 10 --timeout-ms 60000 \
             --validate "$HOME/Library/Audio/Plug-Ins/Components/MixCoach.component"
+
+      - name: Make installer
+        run: scripts/make-installer.sh build/release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MixCoach-installer
+          path: build/release/MixCoach-*.pkg
+          if-no-files-found: error

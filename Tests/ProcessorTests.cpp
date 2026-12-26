@@ -1,4 +1,5 @@
-#include "PluginEditor.h"
+#include "MusicSignal.h"
+#include "ProcessorHelpers.h"
 #include "TestSignals.h"
 
 #include <cstdlib>
@@ -61,6 +62,31 @@ public:
         countAllocations = false;
         expect (allocations > 0);
         allocations = 0;
+
+        beginTest ("Never allocates while the reference plays");
+        {
+            const juce::TemporaryFile file (".wav");
+            MusicSignal song;
+            song.seconds = 5.0;
+            writeWav (file.getFile(), song.create(), 48000.0);
+            processor.setReferenceFile (file.getFile());
+            expect (waitForReference (processor).track != nullptr);
+            processor.setListeningToReference (true);
+            FakePlayHead playHead;
+            processor.setPlayHead (&playHead);
+            play (processor, -12.0, 2.0);
+            processor.setListeningToReference (false);
+            play (processor, -12.0, 1.0);
+            processor.setPlayHead (nullptr);
+            expectEquals (allocations, 0);
+        }
+
+        beginTest ("Keeps readings when prepared again, unless the format changed");
+        const auto before = processor.getReadings().integrated;
+        processor.prepareToPlay (48000.0, 256);
+        expectEquals (processor.getReadings().integrated, before);
+        processor.prepareToPlay (96000.0, 256);
+        expect (! std::isfinite (processor.getReadings().integrated));
 
         beginTest ("Saves and restores the peak limit");
         auto* limit = processor.parameters.getParameter (MixCoachProcessor::peakLimitId);

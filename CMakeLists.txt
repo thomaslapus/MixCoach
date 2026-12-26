@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest supported macOS")
 
-project(MixCoach VERSION 0.2.0 LANGUAGES C CXX OBJC OBJCXX)
+project(MixCoach VERSION 1.0.0 LANGUAGES C CXX OBJC OBJCXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,7 +33,9 @@ juce_add_plugin(MixCoach
 
 target_sources(MixCoach PRIVATE
     Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp)
+    Source/PluginEditor.cpp
+    Source/ReferenceTrack.cpp
+    Source/Views.cpp)
 
 target_compile_definitions(MixCoach PUBLIC
     JUCE_WEB_BROWSER=0

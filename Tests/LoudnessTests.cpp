@@ -68,6 +68,16 @@ public:
             near (maximum (ToneBuilder (rate).silence (i * 0.02).tone (-23, 0.4).silence (1),
                            &LoudnessMeter::getMomentary), -23);
 
+        beginTest ("Loudness range: EBU Tech 3342 cases 1 to 4");
+        {
+            const auto rangeOf = [] (ToneBuilder signal) { return measure (signal).getRange(); };
+            expectWithinAbsoluteError (rangeOf (ToneBuilder (rate).tone (-20, 20).tone (-30, 20)), 10.0, 1.0);
+            expectWithinAbsoluteError (rangeOf (ToneBuilder (rate).tone (-20, 20).tone (-15, 20)), 5.0, 1.0);
+            expectWithinAbsoluteError (rangeOf (ToneBuilder (rate).tone (-40, 20).tone (-20, 20)), 20.0, 1.0);
+            expectWithinAbsoluteError (rangeOf (ToneBuilder (rate).tone (-50, 20).tone (-35, 20).tone (-20, 20)
+                                                    .tone (-35, 20).tone (-50, 20)), 15.0, 1.0);
+        }
+
         beginTest ("K-weighting matches the 48 kHz filter printed in BS.1770");
         for (const auto rateToCheck : { 44100.0, 48000.0, 96000.0 })
             for (const auto frequency : { 40.0, 100.0, 500.0, 2000.0, 5000.0, 10000.0 })

@@ -10,7 +10,8 @@ void LoudnessMeter::prepare (double sampleRate, int numChannels)
 {
     channelsInUse = std::clamp (numChannels, 0, maxChannels);
     stepLength = std::max (1, static_cast<int> (std::lround (sampleRate / stepsPerSecond)));
-    histogram.resize (numBins);
+    gatingBlocks.resize (numBins);
+    shortTermBlocks.resize (numBins);
 
     // BS.1770 only lists K-weighting coefficients for 48 kHz. These are the
     // analogue parameters behind them, which give the same curve at any rate.
@@ -51,12 +52,14 @@ void LoudnessMeter::reset() noexcept
         for (auto& filter : *filters)
             filter.z1 = filter.z2 = 0;
 
-    std::fill (histogram.begin(), histogram.end(), Bin {});
+    std::fill (gatingBlocks.begin(), gatingBlocks.end(), Bin {});
+    std::fill (shortTermBlocks.begin(), shortTermBlocks.end(), Bin {});
+    measuredBlocks = 0;
     steps.fill (0);
     nextStep = samplesInStep = 0;
     stepsSinceReset = 0;
     stepEnergy = 0;
-    momentary = shortTerm = integrated = silence;
+    momentary = shortTerm = integrated = range = silence;
 }
 
 void LoudnessMeter::process (const float* const* channels, int numSamples) noexcept
@@ -89,40 +92,87 @@ void LoudnessMeter::finishStep() noexcept
     ++stepsSinceReset;
 
     const auto momentaryEnergy = meanOfLastSteps (momentarySteps);
+    const auto shortTermEnergy = meanOfLastSteps (shortTermSteps);
     momentary = toLoudness (momentaryEnergy);
-    shortTerm = toLoudness (meanOfLastSteps (shortTermSteps));
+    shortTerm = toLoudness (shortTermEnergy);
 
-    if (stepsSinceReset >= momentarySteps && stepsSinceReset % stepsPerGatingBlock == 0)
-        addGatingBlock (momentaryEnergy);
+    if (stepsSinceReset % stepsPerGatingBlock != 0)
+        return;
+
+    if (stepsSinceReset >= momentarySteps && add (gatingBlocks, momentaryEnergy))
+    {
+        ++measuredBlocks;
+        updateIntegrated();
+    }
+
+    if (stepsSinceReset >= shortTermSteps && add (shortTermBlocks, shortTermEnergy))
+        updateRange();
 }
 
-void LoudnessMeter::addGatingBlock (double energy) noexcept
+bool LoudnessMeter::add (Histogram& histogram, double energy) noexcept
 {
     const auto loudness = toLoudness (energy);
 
     if (! (loudness > absoluteGate))
-        return;
+        return false;
 
     auto& bin = histogram[static_cast<std::size_t> (binFor (loudness))];
     ++bin.count;
     bin.energy += energy;
+    return true;
+}
 
-    const auto meanFrom = [this] (int firstBin)
+LoudnessMeter::Bin LoudnessMeter::totalFrom (const Histogram& histogram, int firstBin) noexcept
+{
+    Bin total;
+
+    for (auto i = static_cast<std::size_t> (firstBin); i < histogram.size(); ++i)
     {
-        std::uint64_t count = 0;
-        double sum = 0;
+        total.count += histogram[i].count;
+        total.energy += histogram[i].energy;
+    }
 
-        for (auto i = static_cast<std::size_t> (firstBin); i < histogram.size(); ++i)
+    return total;
+}
+
+int LoudnessMeter::gateBin (const Histogram& histogram, double relativeLevel) noexcept
+{
+    const auto total = totalFrom (histogram, 0);
+    return binFor (toLoudness (total.energy / static_cast<double> (total.count)) + relativeLevel);
+}
+
+void LoudnessMeter::updateIntegrated() noexcept
+{
+    const auto gated = totalFrom (gatingBlocks, gateBin (gatingBlocks, relativeGate));
+    integrated = toLoudness (gated.energy / static_cast<double> (gated.count));
+}
+
+void LoudnessMeter::updateRange() noexcept
+{
+    const auto firstBin = gateBin (shortTermBlocks, rangeGate);
+    const auto count = static_cast<double> (totalFrom (shortTermBlocks, firstBin).count);
+    double seen = 0, low = 0, high = 0;
+    bool foundLow = false;
+
+    // The range runs from the 10th to the 95th percentile of the gated values.
+    for (auto i = firstBin; i < numBins; ++i)
+    {
+        seen += static_cast<double> (shortTermBlocks[static_cast<std::size_t> (i)].count);
+
+        if (! foundLow && seen >= count * 0.10)
         {
-            count += histogram[i].count;
-            sum += histogram[i].energy;
+            low = i / binsPerLU;
+            foundLow = true;
         }
 
-        return count > 0 ? sum / static_cast<double> (count) : 0.0;
-    };
+        if (seen >= count * 0.95)
+        {
+            high = i / binsPerLU;
+            break;
+        }
+    }
 
-    const auto gate = std::max (absoluteGate, toLoudness (meanFrom (0)) + relativeGate);
-    integrated = toLoudness (meanFrom (binFor (gate)));
+    range = high - low;
 }
 
 double LoudnessMeter::meanOfLastSteps (int count) const noexcept

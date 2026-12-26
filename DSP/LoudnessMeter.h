@@ -26,6 +26,12 @@ public:
     double getShortTerm() const noexcept   { return shortTerm; }   // last 3 s
     double getIntegrated() const noexcept  { return integrated; }  // gated, since reset
 
+    /** Loudness range in LU (EBU Tech 3342), or negative infinity before 3 s of audio. */
+    double getRange() const noexcept       { return range; }
+
+    /** Seconds of audio counted towards the integrated loudness. */
+    double getMeasuredSeconds() const noexcept   { return static_cast<double> (measuredBlocks) / 10.0; }
+
 private:
     struct Biquad
     {
@@ -59,11 +65,18 @@ private:
     // energy, so only the gate position is rounded, by at most 0.01 LU.
     static constexpr double absoluteGate = -70.0;
     static constexpr double relativeGate = -10.0;
+    static constexpr double rangeGate = -20.0;
     static constexpr double binsPerLU = 100.0;
     static constexpr int numBins = 12000;
 
     void finishStep() noexcept;
-    void addGatingBlock (double energy) noexcept;
+    using Histogram = std::vector<Bin>;
+
+    static bool add (Histogram&, double energy) noexcept;
+    static Bin totalFrom (const Histogram&, int firstBin) noexcept;
+    static int gateBin (const Histogram&, double relativeLevel) noexcept;
+    void updateIntegrated() noexcept;
+    void updateRange() noexcept;
     double meanOfLastSteps (int count) const noexcept;
     static double toLoudness (double energy) noexcept;
     static int binFor (double loudness) noexcept;
@@ -77,8 +90,9 @@ private:
     std::array<double, shortTermSteps> steps {};
     int nextStep = 0;
     std::uint64_t stepsSinceReset = 0;
-    std::vector<Bin> histogram;
+    Histogram gatingBlocks, shortTermBlocks;
+    std::uint64_t measuredBlocks = 0;
 
-    double momentary = silence, shortTerm = silence, integrated = silence;
+    double momentary = silence, shortTerm = silence, integrated = silence, range = silence;
 };
 }

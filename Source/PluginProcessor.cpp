@@ -3,21 +3,23 @@
 
 #include <cmath>
 
+using mixcoach::Analyser;
+using mixcoach::SpectrumMeter;
+
 namespace
 {
-float gainToDecibels (float gain) noexcept
+std::unique_ptr<juce::AudioParameterFloat> createLevelParameter (const char* id, const char* name, const char* unit,
+                                                                 float low, float high, float initial)
 {
-    return gain > 0.0f ? 20.0f * std::log10 (gain) : MeterReadings::silence;
+    return std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { id, 1 }, name, juce::NormalisableRange<float> (low, high, 0.1f), initial,
+        juce::AudioParameterFloatAttributes().withLabel (unit).withAutomatable (false));
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameters()
 {
-    return { std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { MixCoachProcessor::peakLimitId, 1 },
-        "True Peak Limit",
-        juce::NormalisableRange<float> (-6.0f, 0.0f, 0.1f),
-        -1.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("dBTP").withAutomatable (false)) };
+    return { createLevelParameter (MixCoachProcessor::peakLimitId, "True Peak Limit", "dBTP", -6.0f, 0.0f, -1.0f),
+             createLevelParameter (MixCoachProcessor::loudnessTargetId, "Loudness Target", "LUFS", -30.0f, -5.0f, -14.0f) };
 }
 }
 
@@ -29,16 +31,11 @@ MixCoachProcessor::MixCoachProcessor()
 {
 }
 
-void MixCoachProcessor::prepareToPlay (double sampleRate, int)
+MixCoachProcessor::~MixCoachProcessor()
 {
-    loudness.prepare (sampleRate, getTotalNumInputChannels());
-    truePeak.prepare (sampleRate, getTotalNumInputChannels());
-    recentPeakGain = 0.0f;
-    resetPending = false;
-    publishReadings();
+    ++referenceRequest; // makes a load in progress give up
+    loader.removeAllJobs (true, -1);
 }
-
-void MixCoachProcessor::releaseResources() {}
 
 bool MixCoachProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -48,42 +45,246 @@ bool MixCoachProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
         && (output == juce::AudioChannelSet::mono() || output == juce::AudioChannelSet::stereo());
 }
 
+void MixCoachProcessor::prepareToPlay (double sampleRate, int)
+{
+    const auto channels = getTotalNumInputChannels();
+
+    // Hosts call this often, for example around a bounce. Keep the
+    // measurements unless the audio format really changed.
+    if (! juce::approximatelyEqual (sampleRate, currentRate) || channels != currentChannels)
+    {
+        currentRate = sampleRate;
+        currentChannels = channels;
+        analyser.prepare (sampleRate, channels);
+        stereo.prepare (sampleRate, channels);
+        clearMeasurements();
+        resetPending = false;
+    }
+
+    juce::File fileToReload;
+    {
+        const juce::ScopedLock lock (referenceLock);
+        if (! juce::approximatelyEqual (referenceRate, sampleRate))
+            fileToReload = referenceFile;
+        referenceRate = sampleRate;
+    }
+
+    if (fileToReload != juce::File())
+        setReferenceFile (fileToReload);
+}
+
+void MixCoachProcessor::clearMeasurements() noexcept
+{
+    analyser.reset();
+    stereo.reset();
+    timeline.clear();
+    cellSecond = -1;
+    samplesMeasured = 0;
+    recentPeakGain = 0.0f;
+    publishReadings();
+}
+
 void MixCoachProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
-    // The meters only read the buffer. JUCE processes in place and our input and
-    // output layouts always match, so the audio passes through bit for bit.
     const juce::ScopedNoDenormals noDenormals;
 
-    if (buffer.getNumChannels() < getTotalNumInputChannels())
+    if (buffer.getNumChannels() < currentChannels || currentChannels == 0)
         return;
 
     if (resetPending.load())
     {
-        loudness.reset();
-        truePeak.reset();
-        recentPeakGain = 0.0f;
-        publishReadings();
+        clearMeasurements();
         resetPending = false;
     }
 
-    const auto* const* channels = buffer.getArrayOfReadPointers();
-    loudness.process (channels, buffer.getNumSamples());
-    const auto blockPeak = truePeak.process (channels, buffer.getNumSamples());
+    // Always measure the mix, even while the reference is playing. Measuring only reads
+    // the buffer. JUCE processes in place and our input and output layouts match, so
+    // the audio passes through bit for bit unless playReference() replaces it.
+    measure (buffer);
+    playReference (buffer);
+    blockCount.fetch_add (1, std::memory_order_relaxed);
+}
+
+void MixCoachProcessor::measure (const juce::AudioBuffer<float>& buffer) noexcept
+{
+    auto isPlaying = true;
+    auto hasSongTime = false;
+    double songTime = 0;
+    int bar = 0;
+
+    if (auto* playHead = getPlayHead())
+    {
+        if (const auto position = playHead->getPosition())
+        {
+            if (const auto time = position->getTimeInSeconds())
+            {
+                hasSongTime = true;
+                songTime = *time;
+                isPlaying = position->getIsPlaying();
+            }
+
+            const auto barStart = position->getPpqPositionOfLastBarStart();
+            const auto signature = position->getTimeSignature();
+
+            // Correct while the song keeps one time signature, which is all a host tells us.
+            if (barStart.hasValue() && signature.hasValue() && signature->numerator > 0 && signature->denominator > 0)
+                bar = 1 + static_cast<int> (std::floor (*barStart * signature->denominator / (4.0 * signature->numerator) + 0.001));
+        }
+    }
+
+    constexpr int maximumChunk = 1024;
+    float highestPeak = 0;
+
+    for (int start = 0; start < buffer.getNumSamples(); start += maximumChunk)
+    {
+        const auto count = juce::jmin (maximumChunk, buffer.getNumSamples() - start);
+        const float* channels[] { buffer.getReadPointer (0, start),
+                                  buffer.getReadPointer (juce::jmin (1, currentChannels - 1), start) };
+
+        const auto peak = analyser.process (channels, count);
+        stereo.process (channels, count);
+        highestPeak = juce::jmax (highestPeak, peak);
+
+        if (isPlaying)
+        {
+            const auto time = hasSongTime ? songTime + start / currentRate
+                                          : static_cast<double> (samplesMeasured) / currentRate;
+            updateTimeline (peak, time < 0 ? -1 : static_cast<int> (juce::jmin (time, 1.0e6)), bar);
+        }
+
+        samplesMeasured += count;
+    }
 
     // The editor may swap this back to zero at any moment, so retry until ours lands.
     auto previous = recentPeakGain.load();
-    while (blockPeak > previous && ! recentPeakGain.compare_exchange_weak (previous, blockPeak)) {}
+    while (highestPeak > previous && ! recentPeakGain.compare_exchange_weak (previous, highestPeak)) {}
 
     publishReadings();
-    blockCount.fetch_add (1, std::memory_order_relaxed);
+}
+
+void MixCoachProcessor::updateTimeline (float blockPeak, int second, int bar) noexcept
+{
+    if (second != cellSecond)
+    {
+        cellSecond = second;
+        cell = {};
+        cell.bar = bar;
+        cellPresence = cellTotal = 0;
+    }
+
+    cell.loudness = static_cast<float> (analyser.loudness.getShortTerm());
+    cell.truePeak = juce::jmax (cell.truePeak, Analyser::toDecibels (blockPeak));
+
+    if (stereo.hasSignal())
+        cell.correlation = juce::jmin (cell.correlation, stereo.getCorrelation());
+
+    if (const auto frame = analyser.spectrum.getFrameCount(); frame != lastFrame)
+    {
+        lastFrame = frame;
+        const auto& bands = analyser.spectrum.getFrame();
+
+        for (int band = 0; band < SpectrumMeter::numBands; ++band)
+        {
+            const auto power = static_cast<double> (bands[static_cast<std::size_t> (band)]);
+            cellTotal += power;
+
+            if (band >= 20 && band <= 24) // 2 to 5 kHz
+                cellPresence += power;
+        }
+
+        if (cellPresence > 0 && cellTotal > 0)
+            cell.presence = static_cast<float> (10.0 * std::log10 (cellPresence / cellTotal));
+    }
+
+    if (cell.loudness > -70.0f)
+        timeline.write (second, cell);
+}
+
+void MixCoachProcessor::playReference (juce::AudioBuffer<float>& buffer) noexcept
+{
+    if (isNonRealtime())
+    {
+        listening = false;
+        referenceBlend = 0.0f;
+        return;
+    }
+
+    const auto wanted = listening.load();
+
+    if (! wanted && referenceBlend <= 0.0f)
+        return;
+
+    const juce::SpinLock::ScopedTryLockType lock (playbackLock);
+
+    if (! lock.isLocked() || playbackTrack == nullptr
+        || ! juce::approximatelyEqual (playbackTrack->sampleRate, currentRate))
+    {
+        referenceBlend = 0.0f;
+        return;
+    }
+
+    const auto& track = *playbackTrack;
+
+    // Start at the loudest part, which is usually the most useful one to compare.
+    if (std::exchange (playbackTrackChanged, false) || referencePosition >= track.audio.getNumSamples())
+        referencePosition = track.loudestSample;
+
+    if (referenceBlend <= 0.0f)
+    {
+        // Match loudness when switching over, but never push the reference into clipping.
+        const auto mixLoudness = analyser.loudness.getIntegrated();
+        const auto matching = std::isfinite (mixLoudness) ? mixLoudness - track.profile.integrated : 0.0;
+        const auto headroom = juce::jmax (0.0, -track.profile.truePeak);
+        referenceGain = static_cast<float> (std::pow (10.0, juce::jlimit (-40.0, headroom, matching) / 20.0));
+    }
+
+    const auto step = static_cast<float> (1.0 / (0.02 * currentRate)) * (wanted ? 1.0f : -1.0f);
+    const auto* left = track.audio.getReadPointer (0);
+    const auto* right = track.audio.getReadPointer (track.audio.getNumChannels() - 1);
+
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        referenceBlend = juce::jlimit (0.0f, 1.0f, referenceBlend + step);
+        const auto l = left[referencePosition] * referenceGain;
+        const auto r = right[referencePosition] * referenceGain;
+
+        const auto blend = [this] (float& sample, float replacement)
+        {
+            sample = sample * (1.0f - referenceBlend) + replacement * referenceBlend;
+        };
+
+        if (currentChannels == 1)
+        {
+            blend (buffer.getWritePointer (0)[i], 0.5f * (l + r));
+        }
+        else
+        {
+            blend (buffer.getWritePointer (0)[i], l);
+            blend (buffer.getWritePointer (1)[i], r);
+        }
+
+        if (++referencePosition >= track.audio.getNumSamples())
+            referencePosition = 0;
+    }
 }
 
 void MixCoachProcessor::publishReadings() noexcept
 {
-    momentary = static_cast<float> (loudness.getMomentary());
-    shortTerm = static_cast<float> (loudness.getShortTerm());
-    integrated = static_cast<float> (loudness.getIntegrated());
-    maximumTruePeak = gainToDecibels (truePeak.getMaximum());
+    const auto profile = analyser.getProfile();
+    momentary = static_cast<float> (analyser.loudness.getMomentary());
+    shortTerm = static_cast<float> (analyser.loudness.getShortTerm());
+    integrated = static_cast<float> (profile.integrated);
+    range = static_cast<float> (profile.range);
+    maximumTruePeak = static_cast<float> (profile.truePeak);
+    measuredSeconds = static_cast<float> (profile.measuredSeconds);
+    correlation = stereo.hasSignal() ? stereo.getCorrelation() : MeterReadings::silence;
+    width = stereo.hasSignal() ? stereo.getWidth() : MeterReadings::silence;
+
+    for (std::size_t i = 0; i < spectrum.size(); ++i)
+    {
+        spectrum[i].store (analyser.spectrum.getFrame()[i], std::memory_order_relaxed);
+        averageSpectrum[i].store (profile.bands[i], std::memory_order_relaxed);
+    }
 }
 
 MeterReadings MixCoachProcessor::getReadings() const noexcept
@@ -92,12 +293,95 @@ MeterReadings MixCoachProcessor::getReadings() const noexcept
     if (resetPending.load())
         return {};
 
-    return { momentary.load(), shortTerm.load(), integrated.load(), maximumTruePeak.load() };
+    MeterReadings readings { momentary, shortTerm, integrated, range, maximumTruePeak,
+                             measuredSeconds, correlation, width, {}, {} };
+
+    for (std::size_t i = 0; i < spectrum.size(); ++i)
+    {
+        readings.spectrum[i] = spectrum[i].load (std::memory_order_relaxed);
+        readings.averageSpectrum[i] = averageSpectrum[i].load (std::memory_order_relaxed);
+    }
+
+    return readings;
 }
 
 float MixCoachProcessor::takeRecentTruePeak() noexcept
 {
-    return gainToDecibels (recentPeakGain.exchange (0.0f));
+    return Analyser::toDecibels (recentPeakGain.exchange (0.0f));
+}
+
+std::vector<mixcoach::TimelineCell> MixCoachProcessor::getTimeline() const
+{
+    std::vector<mixcoach::TimelineCell> cells;
+
+    if (! resetPending.load())
+    {
+        const auto length = timeline.getLength();
+        cells.reserve (static_cast<std::size_t> (length));
+
+        for (int i = 0; i < length; ++i)
+            cells.push_back (timeline.read (i));
+    }
+
+    return cells;
+}
+
+void MixCoachProcessor::setReferenceFile (const juce::File& file)
+{
+    const auto request = ++referenceRequest;
+    const auto isEmpty = file == juce::File();
+    double rate = 0;
+
+    {
+        const juce::ScopedLock lock (referenceLock);
+        referenceFile = file;
+        rate = referenceRate;
+        reference = {};
+        reference.name = isEmpty ? juce::String() : file.getFileNameWithoutExtension();
+        reference.status = isEmpty ? ReferenceStatus::none : ReferenceStatus::loading;
+    }
+
+    // Declared outside the lock, so the old audio is freed after the lock is released.
+    std::shared_ptr<const ReferenceTrack> old;
+    {
+        const juce::SpinLock::ScopedLockType lock (playbackLock);
+        old = std::exchange (playbackTrack, nullptr);
+    }
+
+    if (isEmpty)
+        listening = false;
+
+    if (isEmpty || rate <= 0) // prepareToPlay() loads it once the rate is known
+        return;
+
+    loader.addJob ([this, request, file, rate]
+    {
+        juce::String error;
+        const auto isOutdated = [this, request] { return referenceRequest != request; };
+        auto track = loadReferenceTrack (file, rate, isOutdated, error);
+
+        const juce::ScopedLock lock (referenceLock);
+
+        if (isOutdated())
+            return;
+
+        reference.status = track != nullptr ? ReferenceStatus::ready : ReferenceStatus::failed;
+        reference.error = error;
+        reference.track = track;
+
+        if (track == nullptr)
+            listening = false;
+
+        const juce::SpinLock::ScopedLockType playback (playbackLock);
+        playbackTrack.swap (track);
+        playbackTrackChanged = true;
+    });
+}
+
+MixCoachProcessor::ReferenceInfo MixCoachProcessor::getReference() const
+{
+    const juce::ScopedLock lock (referenceLock);
+    return reference;
 }
 
 juce::AudioProcessorEditor* MixCoachProcessor::createEditor()
@@ -109,16 +393,34 @@ void MixCoachProcessor::getStateInformation (juce::MemoryBlock& destination)
 {
     if (const auto state = parameters.copyState().createXml())
     {
-        state->setAttribute ("version", 2);
+        state->setAttribute ("version", 3);
+
+        const juce::ScopedLock lock (referenceLock);
+        state->setAttribute ("reference", referenceFile.getFullPathName());
         copyXmlToBinary (*state, destination);
     }
 }
 
 void MixCoachProcessor::setStateInformation (const void* data, int size)
 {
-    if (const auto state = getXmlFromBinary (data, size))
-        if (state->hasTagName (parameters.state.getType()))
-            parameters.replaceState (juce::ValueTree::fromXml (*state));
+    const auto state = getXmlFromBinary (data, size);
+
+    if (state == nullptr || ! state->hasTagName (parameters.state.getType()))
+        return;
+
+    const auto path = state->getStringAttribute ("reference");
+    state->removeAttribute ("reference");
+    parameters.replaceState (juce::ValueTree::fromXml (*state));
+
+    const auto file = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
+    auto changed = false;
+    {
+        const juce::ScopedLock lock (referenceLock);
+        changed = file != referenceFile;
+    }
+
+    if (changed)
+        setReferenceFile (file);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

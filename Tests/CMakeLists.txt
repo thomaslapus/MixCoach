@@ -2,12 +2,18 @@ juce_add_console_app(MixCoachTests PRODUCT_NAME "MixCoachTests")
 
 target_sources(MixCoachTests PRIVATE
     Main.cpp
+    CoachTests.cpp
     LoudnessTests.cpp
     PassThroughTests.cpp
     ProcessorTests.cpp
+    ReferenceTests.cpp
+    SpectrumStereoTests.cpp
+    TimelineTests.cpp
     TruePeakTests.cpp
     ../Source/PluginProcessor.cpp
-    ../Source/PluginEditor.cpp)
+    ../Source/PluginEditor.cpp
+    ../Source/ReferenceTrack.cpp
+    ../Source/Views.cpp)
 
 target_include_directories(MixCoachTests PRIVATE ../Source)
 
@@ -23,6 +29,6 @@ target_link_libraries(MixCoachTests PRIVATE
     juce::juce_recommended_warning_flags)
 
 # Registered separately so that ctest can run them side by side.
-foreach(suite "Loudness" "Pass-through" "Processor" "True peak")
+foreach(suite "Coach" "Loudness" "Pass-through" "Processor" "Reference" "Spectrum and stereo" "Timeline" "True peak")
     add_test(NAME "${suite}" COMMAND MixCoachTests "${suite}")
 endforeach()
