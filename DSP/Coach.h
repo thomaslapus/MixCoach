@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace mixcoach
+namespace mixdsp
 {
 /** Everything the coach needs to know about a finished piece of audio. */
 struct MixProfile

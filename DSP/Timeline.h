@@ -5,7 +5,7 @@
 #include <atomic>
 #include <limits>
 
-namespace mixcoach
+namespace mixdsp
 {
 /** What happened during one second of the song. */
 struct TimelineCell

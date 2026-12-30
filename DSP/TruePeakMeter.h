@@ -3,7 +3,7 @@
 #include <array>
 #include <vector>
 
-namespace mixcoach
+namespace mixdsp
 {
 /** Finds peaks between samples by oversampling, following ITU-R BS.1770 Annex 2.
 

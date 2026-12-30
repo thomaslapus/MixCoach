@@ -3,8 +3,8 @@
 
 #include <cmath>
 
-using mixcoach::Analyser;
-using mixcoach::SpectrumMeter;
+using mixdsp::Analyser;
+using mixdsp::SpectrumMeter;
 
 namespace
 {
@@ -18,12 +18,12 @@ std::unique_ptr<juce::AudioParameterFloat> createLevelParameter (const char* id,
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameters()
 {
-    return { createLevelParameter (MixCoachProcessor::peakLimitId, "True Peak Limit", "dBTP", -6.0f, 0.0f, -1.0f),
-             createLevelParameter (MixCoachProcessor::loudnessTargetId, "Loudness Target", "LUFS", -30.0f, -5.0f, -14.0f) };
+    return { createLevelParameter (MixVisualizerProcessor::peakLimitId, "True Peak Limit", "dBTP", -6.0f, 0.0f, -1.0f),
+             createLevelParameter (MixVisualizerProcessor::loudnessTargetId, "Loudness Target", "LUFS", -30.0f, -5.0f, -14.0f) };
 }
 }
 
-MixCoachProcessor::MixCoachProcessor()
+MixVisualizerProcessor::MixVisualizerProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
@@ -31,13 +31,13 @@ MixCoachProcessor::MixCoachProcessor()
 {
 }
 
-MixCoachProcessor::~MixCoachProcessor()
+MixVisualizerProcessor::~MixVisualizerProcessor()
 {
     ++referenceRequest; // makes a load in progress give up
     loader.removeAllJobs (true, -1);
 }
 
-bool MixCoachProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool MixVisualizerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto output = layouts.getMainOutputChannelSet();
 
@@ -45,7 +45,7 @@ bool MixCoachProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
         && (output == juce::AudioChannelSet::mono() || output == juce::AudioChannelSet::stereo());
 }
 
-void MixCoachProcessor::prepareToPlay (double sampleRate, int)
+void MixVisualizerProcessor::prepareToPlay (double sampleRate, int)
 {
     const auto channels = getTotalNumInputChannels();
 
@@ -73,7 +73,7 @@ void MixCoachProcessor::prepareToPlay (double sampleRate, int)
         setReferenceFile (fileToReload);
 }
 
-void MixCoachProcessor::clearMeasurements() noexcept
+void MixVisualizerProcessor::clearMeasurements() noexcept
 {
     analyser.reset();
     stereo.reset();
@@ -84,7 +84,7 @@ void MixCoachProcessor::clearMeasurements() noexcept
     publishReadings();
 }
 
-void MixCoachProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void MixVisualizerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     const juce::ScopedNoDenormals noDenormals;
 
@@ -105,7 +105,7 @@ void MixCoachProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     blockCount.fetch_add (1, std::memory_order_relaxed);
 }
 
-void MixCoachProcessor::measure (const juce::AudioBuffer<float>& buffer) noexcept
+void MixVisualizerProcessor::measure (const juce::AudioBuffer<float>& buffer) noexcept
 {
     auto isPlaying = true;
     auto hasSongTime = false;
@@ -143,6 +143,7 @@ void MixCoachProcessor::measure (const juce::AudioBuffer<float>& buffer) noexcep
 
         const auto peak = analyser.process (channels, count);
         stereo.process (channels, count);
+        feed.write (channels[0], channels[1], count);
         highestPeak = juce::jmax (highestPeak, peak);
 
         if (isPlaying)
@@ -162,7 +163,7 @@ void MixCoachProcessor::measure (const juce::AudioBuffer<float>& buffer) noexcep
     publishReadings();
 }
 
-void MixCoachProcessor::updateTimeline (float blockPeak, int second, int bar) noexcept
+void MixVisualizerProcessor::updateTimeline (float blockPeak, int second, int bar) noexcept
 {
     if (second != cellSecond)
     {
@@ -200,7 +201,7 @@ void MixCoachProcessor::updateTimeline (float blockPeak, int second, int bar) no
         timeline.write (second, cell);
 }
 
-void MixCoachProcessor::playReference (juce::AudioBuffer<float>& buffer) noexcept
+void MixVisualizerProcessor::playReference (juce::AudioBuffer<float>& buffer) noexcept
 {
     if (isNonRealtime())
     {
@@ -268,7 +269,7 @@ void MixCoachProcessor::playReference (juce::AudioBuffer<float>& buffer) noexcep
     }
 }
 
-void MixCoachProcessor::publishReadings() noexcept
+void MixVisualizerProcessor::publishReadings() noexcept
 {
     const auto profile = analyser.getProfile();
     momentary = static_cast<float> (analyser.loudness.getMomentary());
@@ -287,7 +288,7 @@ void MixCoachProcessor::publishReadings() noexcept
     }
 }
 
-MeterReadings MixCoachProcessor::getReadings() const noexcept
+MeterReadings MixVisualizerProcessor::getReadings() const noexcept
 {
     // Hosts can stop sending audio, so show a reset at once instead of waiting for it.
     if (resetPending.load())
@@ -305,14 +306,14 @@ MeterReadings MixCoachProcessor::getReadings() const noexcept
     return readings;
 }
 
-float MixCoachProcessor::takeRecentTruePeak() noexcept
+float MixVisualizerProcessor::takeRecentTruePeak() noexcept
 {
     return Analyser::toDecibels (recentPeakGain.exchange (0.0f));
 }
 
-std::vector<mixcoach::TimelineCell> MixCoachProcessor::getTimeline() const
+std::vector<mixdsp::TimelineCell> MixVisualizerProcessor::getTimeline() const
 {
-    std::vector<mixcoach::TimelineCell> cells;
+    std::vector<mixdsp::TimelineCell> cells;
 
     if (! resetPending.load())
     {
@@ -326,7 +327,7 @@ std::vector<mixcoach::TimelineCell> MixCoachProcessor::getTimeline() const
     return cells;
 }
 
-void MixCoachProcessor::setReferenceFile (const juce::File& file)
+void MixVisualizerProcessor::setReferenceFile (const juce::File& file)
 {
     const auto request = ++referenceRequest;
     const auto isEmpty = file == juce::File();
@@ -378,22 +379,40 @@ void MixCoachProcessor::setReferenceFile (const juce::File& file)
     });
 }
 
-MixCoachProcessor::ReferenceInfo MixCoachProcessor::getReference() const
+MixVisualizerProcessor::ReferenceInfo MixVisualizerProcessor::getReference() const
 {
     const juce::ScopedLock lock (referenceLock);
     return reference;
 }
 
-juce::AudioProcessorEditor* MixCoachProcessor::createEditor()
+VisualSettings MixVisualizerProcessor::getVisualSettings() const
 {
-    return new MixCoachEditor (*this);
+    const juce::ScopedLock lock (visualLock);
+    return visualSettings;
 }
 
-void MixCoachProcessor::getStateInformation (juce::MemoryBlock& destination)
+void MixVisualizerProcessor::setVisualSettings (const VisualSettings& settings)
+{
+    {
+        const juce::ScopedLock lock (visualLock);
+        if (std::exchange (visualSettings, settings) == settings)
+            return;
+    }
+
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true)); // so the host offers to save
+}
+
+juce::AudioProcessorEditor* MixVisualizerProcessor::createEditor()
+{
+    return new MixVisualizerEditor (*this);
+}
+
+void MixVisualizerProcessor::getStateInformation (juce::MemoryBlock& destination)
 {
     if (const auto state = parameters.copyState().createXml())
     {
-        state->setAttribute ("version", 3);
+        state->setAttribute ("version", 4);
+        state->addChildElement (getVisualSettings().createXml().release());
 
         const juce::ScopedLock lock (referenceLock);
         state->setAttribute ("reference", referenceFile.getFullPathName());
@@ -401,7 +420,7 @@ void MixCoachProcessor::getStateInformation (juce::MemoryBlock& destination)
     }
 }
 
-void MixCoachProcessor::setStateInformation (const void* data, int size)
+void MixVisualizerProcessor::setStateInformation (const void* data, int size)
 {
     const auto state = getXmlFromBinary (data, size);
 
@@ -410,6 +429,13 @@ void MixCoachProcessor::setStateInformation (const void* data, int size)
 
     const auto path = state->getStringAttribute ("reference");
     state->removeAttribute ("reference");
+
+    auto* visual = state->getChildByName (VisualSettings::xmlTag);
+    {
+        const juce::ScopedLock lock (visualLock);
+        visualSettings = VisualSettings::fromXml (visual);
+    }
+    state->removeChildElement (visual, true);
     parameters.replaceState (juce::ValueTree::fromXml (*state));
 
     const auto file = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
@@ -425,5 +451,5 @@ void MixCoachProcessor::setStateInformation (const void* data, int size)
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new MixCoachProcessor();
+    return new MixVisualizerProcessor();
 }

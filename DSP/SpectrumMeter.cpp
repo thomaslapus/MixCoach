@@ -2,10 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
-#include <utility>
 
-namespace mixcoach
+namespace mixdsp
 {
 namespace
 {
@@ -21,36 +19,12 @@ void SpectrumMeter::prepare (double sampleRate, int numChannels)
 {
     channelsInUse = std::clamp (numChannels, 0, 2);
 
-    // Longer frames at higher rates keep the same resolution in the bass.
-    size = sampleRate < 80000.0 ? 8192 : sampleRate < 160000.0 ? 16384 : 32768;
+    size = PowerSpectrum::sizeFor (sampleRate);
+    spectrum.prepare (size);
+    left.assign (at (size), 0.0f);
+    right.assign (at (size), 0.0f);
 
-    for (auto* buffer : { &left, &right, &window, &real, &imaginary })
-        buffer->assign (at (size), 0.0f);
-
-    cosines.resize (at (size / 2));
-    sines.resize (at (size / 2));
-    reversed.assign (at (size), 0);
-
-    double windowPower = 0;
-
-    for (int i = 0; i < size; ++i)
-    {
-        const auto value = 0.5 - 0.5 * std::cos (2.0 * std::numbers::pi * i / size);
-        window[at (i)] = static_cast<float> (value);
-        windowPower += value * value;
-
-        if (i > 0)
-            reversed[at (i)] = (reversed[at (i / 2)] / 2) + ((i % 2) * size / 2);
-    }
-
-    for (int i = 0; i < size / 2; ++i)
-    {
-        const auto angle = -2.0 * std::numbers::pi * i / size;
-        cosines[at (i)] = static_cast<float> (std::cos (angle));
-        sines[at (i)] = static_cast<float> (std::sin (angle));
-    }
-
-    scale = static_cast<float> (4.0 / (size * windowPower * std::max (1, channelsInUse)));
+    scale = static_cast<float> (4.0 / (size * spectrum.getWindowPower() * std::max (1, channelsInUse)));
 
     // Bins on a band edge are shared between the two bands in proportion.
     for (int band = 0; band < numBands; ++band)
@@ -105,25 +79,8 @@ void SpectrumMeter::process (const float* const* channels, int numSamples) noexc
 
 void SpectrumMeter::analyse() noexcept
 {
-    // One complex transform measures both channels: left goes in as the real
-    // part and right as the imaginary part.
-    for (int i = 0; i < size; ++i)
-    {
-        const auto source = at ((writePosition + i) % size);
-        const auto target = at (reversed[at (i)]);
-        real[target] = left[source] * window[at (i)];
-        imaginary[target] = right[source] * window[at (i)];
-    }
-
-    transform();
-
-    const auto power = [this] (int bin)
-    {
-        const auto a = at (bin), b = at (size - bin);
-        return 0.5f * (real[a] * real[a] + imaginary[a] * imaginary[a]
-                       + real[b] * real[b] + imaginary[b] * imaginary[b]);
-    };
-
+    spectrum.transform (left.data(), right.data(), writePosition);
+    const auto power = [this] (int bin) { return spectrum.getPower (bin); };
     float total = 0;
 
     for (int band = 0; band < numBands; ++band)
@@ -151,29 +108,6 @@ void SpectrumMeter::analyse() noexcept
     {
         totals[at (band)] += static_cast<double> (frame[at (band)]);
         average[at (band)] = static_cast<float> (totals[at (band)] / static_cast<double> (framesAveraged));
-    }
-}
-
-void SpectrumMeter::transform() noexcept
-{
-    for (int half = 1; half < size; half *= 2)
-    {
-        const auto stride = size / (half * 2);
-
-        for (int start = 0; start < size; start += half * 2)
-        {
-            for (int i = 0; i < half; ++i)
-            {
-                const auto a = at (start + i), b = at (start + i + half);
-                const auto c = cosines[at (i * stride)], s = sines[at (i * stride)];
-                const auto re = real[b] * c - imaginary[b] * s;
-                const auto im = real[b] * s + imaginary[b] * c;
-                real[b] = real[a] - re;
-                imaginary[b] = imaginary[a] - im;
-                real[a] += re;
-                imaginary[a] += im;
-            }
-        }
     }
 }
 }

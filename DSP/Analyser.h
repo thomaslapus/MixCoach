@@ -7,7 +7,7 @@
 
 #include <cmath>
 
-namespace mixcoach
+namespace mixdsp
 {
 /** The meters whose results describe a whole song. The mix and the reference both go
     through this same code, so comparing a song with itself shows no difference.

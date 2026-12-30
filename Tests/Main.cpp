@@ -7,8 +7,22 @@
 
 namespace
 {
+/** Plays the start of the audio in step with the visualizer, as a host would. */
+template <typename Type>
+void animate (Type& view, MixVisualizerProcessor& processor, const juce::AudioBuffer<float>& audio, int frames)
+{
+    for (int frame = 0; frame < frames; ++frame)
+    {
+        juce::AudioBuffer<float> part (2, 800);
+        for (int channel = 0; channel < 2; ++channel)
+            part.copyFrom (channel, 0, audio, channel, audio.getNumSamples() - (frames - frame) * 800, 800);
+        play (processor, part);
+        view.advance (1.0 / 60.0);
+    }
+}
+
 /** Draws the editor after playing generated audio, so the display can be checked without a host. */
-int saveScreenshot (const juce::File& file, int width, int height, bool listening)
+int saveScreenshot (const juce::File& file, int width, int height, const juce::StringArray& options)
 {
     const auto referenceFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                    .getNonexistentChildFile ("Reference song", ".wav");
@@ -17,7 +31,7 @@ int saveScreenshot (const juce::File& file, int width, int height, bool listenin
     song.seed = 5;
     writeWav (referenceFile, song.create(), 48000.0);
 
-    MixCoachProcessor processor;
+    MixVisualizerProcessor processor;
     prepare (processor);
     processor.setReferenceFile (referenceFile);
     waitForReference (processor);
@@ -41,9 +55,26 @@ int saveScreenshot (const juce::File& file, int width, int height, bool listenin
     FakePlayHead playHead;
     play (processor, audio, &playHead);
 
-    MixCoachEditor editor (processor);
+    MixVisualizerEditor editor (processor);
     editor.setSize (width, height);
-    processor.setListeningToReference (listening);
+    processor.setListeningToReference (options.contains ("listening"));
+
+    if (options.contains ("visualizer"))
+    {
+        VisualSettings settings;
+        settings.open = true;
+        settings.customising = options.contains ("customize");
+        settings.colourMode = static_cast<VisualSettings::ColourMode> (options.contains ("level") ? 1 : 0);
+        settings.style = static_cast<VisualSettings::Style> (juce::jmax (0, options.indexOf ("style") < 0 ? 0
+                             : VisualSettings::getStyleNames().indexOf (options[options.indexOf ("style") + 1])));
+        for (const auto& palette : VisualSettings::getPalettes())
+            if (options.contains (palette.name))
+                settings.colours = palette.colours;
+        processor.setVisualSettings (settings);
+    }
+
+    editor.refresh();
+    animate (editor, processor, audio, 150);
     editor.refresh();
     const auto image = editor.createComponentSnapshot (editor.getLocalBounds(), true, 2.0f);
     file.deleteFile();
@@ -56,7 +87,7 @@ int runBenchmark()
 {
     for (const auto rate : { 48000.0, 96000.0 })
     {
-        MixCoachProcessor processor;
+        MixVisualizerProcessor processor;
         prepare (processor, rate);
         MusicSignal signal;
         signal.sampleRate = rate;
@@ -89,13 +120,44 @@ int runBenchmark()
                   << juce::String (100.0 * times[times.size() * 999 / 1000] / available, 1) << "% of the time available\n";
     }
 
+    // Drawing happens on the window's thread, so it cannot interrupt the sound, but it should still keep up.
+    MixVisualizerProcessor processor;
+    prepare (processor);
+    const auto audio = MusicSignal().create();
+
+    for (const auto& [width, height] : { std::pair<int, int> { 780, 640 }, { 1450, 1140 } })
+    {
+        for (int style = 0; style < VisualSettings::getStyleNames().size(); ++style)
+        {
+            VisualSettings settings;
+            settings.style = static_cast<VisualSettings::Style> (style);
+            VisualizerView view (processor);
+            view.setSettings (settings);
+            view.setSize (width, height);
+            animate (view, processor, audio, 150);
+            juce::Image image (juce::Image::ARGB, width * 2, height * 2, true);
+            const auto begin = std::chrono::steady_clock::now();
+            for (int i = 0; i < 20; ++i)
+            {
+                view.advance (0.001);
+                juce::Graphics g (image);
+                g.addTransform (juce::AffineTransform::scale (2.0f));
+                view.paint (g);
+            }
+            const auto milliseconds = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - begin).count() / 20.0;
+            std::cout << VisualSettings::getStyleNames()[style] << ": " << juce::String (milliseconds, 1)
+                      << " ms per frame at " << width << " x " << height << ", Retina\n";
+        }
+    }
+
     return 0;
 }
 }
 
-/** Runs every test, or only the named one: MixCoachTests "Loudness"
-    To draw the editor instead: MixCoachTests --screenshot file.png [width height] [listening]
-    To measure CPU use instead: MixCoachTests --benchmark
+/** Runs every test, or only the named one: MixVisualizerTests "Loudness"
+    To draw the editor instead: MixVisualizerTests --screenshot file.png [width height] [listening]
+      [visualizer] [style Bars] [Sunset] [level] [customize]
+    To measure CPU use instead: MixVisualizerTests --benchmark
 */
 int main (int argc, char** argv)
 {
@@ -107,9 +169,9 @@ int main (int argc, char** argv)
 
     if (arguments[0] == "--screenshot")
         return saveScreenshot (juce::File::getCurrentWorkingDirectory().getChildFile (arguments[1]),
-                               arguments.size() > 3 ? arguments[2].getIntValue() : 980,
-                               arguments.size() > 3 ? arguments[3].getIntValue() : 700,
-                               arguments.contains ("listening"));
+                               arguments.size() > 3 ? arguments[2].getIntValue() : 1040,
+                               arguments.size() > 3 ? arguments[3].getIntValue() : 720,
+                               arguments);
 
     juce::Array<juce::UnitTest*> tests;
     for (auto* test : juce::UnitTest::getAllTests())

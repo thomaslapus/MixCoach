@@ -5,7 +5,7 @@
 #include <limits>
 #include <vector>
 
-namespace mixcoach
+namespace mixdsp
 {
 /** Loudness of a mono or stereo signal, as defined by ITU-R BS.1770 and EBU Tech 3341.
 

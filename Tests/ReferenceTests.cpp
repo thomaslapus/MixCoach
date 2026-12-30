@@ -8,7 +8,7 @@ public:
 
     void runTest() override
     {
-        using Status = MixCoachProcessor::ReferenceStatus;
+        using Status = MixVisualizerProcessor::ReferenceStatus;
         const juce::TemporaryFile temporary (".wav");
         const auto file = temporary.getFile();
         MusicSignal song;
@@ -22,7 +22,7 @@ public:
             const auto audio = song.create();
             writeWav (file, audio, fileRate);
 
-            MixCoachProcessor processor;
+            MixVisualizerProcessor processor;
             prepare (processor, fileRate);
             processor.setReferenceFile (file);
             const auto reference = waitForReference (processor);
@@ -35,12 +35,12 @@ public:
             const auto mix = processor.getReadings().getProfile();
             expectWithinAbsoluteError (mix.integrated, reference.track->profile.integrated, 0.01);
 
-            for (const auto difference : mixcoach::compareTone (mix, reference.track->profile))
+            for (const auto difference : mixdsp::compareTone (mix, reference.track->profile))
                 expectWithinAbsoluteError (difference, 0.0f, 0.1f);
         }
 
         beginTest ("Resamples to the host rate without changing length or loudness");
-        MixCoachProcessor processor;
+        MixVisualizerProcessor processor;
         prepare (processor, 48000.0);
         processor.setReferenceFile (file); // still the 44.1 kHz version
         const auto track = waitForReference (processor).track;
@@ -48,7 +48,7 @@ public:
         if (track == nullptr)
             return;
         expectWithinAbsoluteError (track->audio.getNumSamples() / 48000.0, 15.0, 0.01);
-        mixcoach::LoudnessMeter resampled;
+        mixdsp::LoudnessMeter resampled;
         resampled.prepare (48000.0, 2);
         resampled.process (track->audio.getArrayOfReadPointers(), track->audio.getNumSamples());
         expectWithinAbsoluteError (resampled.getIntegrated(), track->profile.integrated, 0.1);
@@ -64,7 +64,7 @@ public:
         processor.setListeningToReference (true);
         const auto heard = play (processor, mix);
         expect (! isIdentical (heard, mix));
-        mixcoach::LoudnessMeter output;
+        mixdsp::LoudnessMeter output;
         output.prepare (48000.0, 2);
         output.process (heard.getArrayOfReadPointers(), heard.getNumSamples());
         expectWithinAbsoluteError (static_cast<float> (output.getIntegrated()), mixLoudness, 0.5f);
@@ -94,7 +94,7 @@ public:
         processor.setListeningToReference (true);
         juce::MemoryBlock state;
         processor.getStateInformation (state);
-        MixCoachProcessor restored;
+        MixVisualizerProcessor restored;
         restored.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
         prepare (restored, 48000.0);
         expect (waitForReference (restored).status == Status::ready);
@@ -116,7 +116,7 @@ public:
         writeWav (file, song.create(), song.sampleRate);
         for (int i = 0; i < 10; ++i)
         {
-            MixCoachProcessor shortLived;
+            MixVisualizerProcessor shortLived;
             prepare (shortLived);
             shortLived.setReferenceFile (file);
             juce::Thread::sleep (i);

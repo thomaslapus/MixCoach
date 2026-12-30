@@ -29,7 +29,7 @@ public:
         }
 
         beginTest ("Either channel can set the peak, and reset clears it");
-        mixcoach::TruePeakMeter meter;
+        mixdsp::TruePeakMeter meter;
         meter.prepare (48000.0, 2);
         const std::vector<float> quiet (4800, 0.0f);
         const auto loud = sine (1.0 / 48, 0.0, 0.5);
@@ -60,7 +60,7 @@ private:
 
     void check (double rate, double cyclesPerSample, double phase, double gain, double expected)
     {
-        mixcoach::TruePeakMeter meter;
+        mixdsp::TruePeakMeter meter;
         meter.prepare (rate, 2);
 
         // Low frequencies need a longer steady section to reach a full peak.

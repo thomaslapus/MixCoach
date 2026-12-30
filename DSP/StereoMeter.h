@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-namespace mixcoach
+namespace mixdsp
 {
 /** Tracks how alike the two channels are over roughly the last 300 ms. Never allocates. */
 class StereoMeter

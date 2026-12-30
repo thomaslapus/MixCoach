@@ -13,7 +13,7 @@ struct ReferenceTrack
     juce::File file;
     double sampleRate = 0;
     juce::AudioBuffer<float> audio;
-    mixcoach::MixProfile profile;
+    mixdsp::MixProfile profile;
     int loudestSample = 0;
 };
 

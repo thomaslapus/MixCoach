@@ -21,14 +21,14 @@ struct FakePlayHead final : juce::AudioPlayHead
     bool playing = true;
 };
 
-inline void prepare (MixCoachProcessor& processor, double sampleRate = 48000.0)
+inline void prepare (MixVisualizerProcessor& processor, double sampleRate = 48000.0)
 {
     processor.setRateAndBufferSizeDetails (sampleRate, 512);
     processor.prepareToPlay (sampleRate, 512);
 }
 
 /** Plays audio through the processor in blocks and returns what came out. */
-inline juce::AudioBuffer<float> play (MixCoachProcessor& processor, const juce::AudioBuffer<float>& input,
+inline juce::AudioBuffer<float> play (MixVisualizerProcessor& processor, const juce::AudioBuffer<float>& input,
                                       FakePlayHead* playHead = nullptr)
 {
     juce::AudioBuffer<float> output (input);
@@ -70,9 +70,9 @@ inline void writeWav (const juce::File& file, const juce::AudioBuffer<float>& au
 }
 
 /** Waits for a background load to finish. */
-inline MixCoachProcessor::ReferenceInfo waitForReference (const MixCoachProcessor& processor)
+inline MixVisualizerProcessor::ReferenceInfo waitForReference (const MixVisualizerProcessor& processor)
 {
-    for (int i = 0; i < 2000 && processor.getReference().status == MixCoachProcessor::ReferenceStatus::loading; ++i)
+    for (int i = 0; i < 2000 && processor.getReference().status == MixVisualizerProcessor::ReferenceStatus::loading; ++i)
         juce::Thread::sleep (5);
 
     return processor.getReference();

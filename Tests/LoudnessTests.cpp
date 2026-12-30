@@ -6,7 +6,7 @@
 #include <complex>
 #include <limits>
 
-using mixcoach::LoudnessMeter;
+using mixdsp::LoudnessMeter;
 
 /** Case numbers refer to EBU Tech 3341, table 1. All loudness tolerances there are +/-0.1 LU. */
 class LoudnessTests final : public juce::UnitTest

@@ -1,17 +1,26 @@
-# MixCoach
+# Mix Visualizer
 
 [![Build and validate](https://github.com/thomaslapus/MixCoach/actions/workflows/build.yml/badge.svg)](https://github.com/thomaslapus/MixCoach/actions/workflows/build.yml)
 
-**A mastering analyser for Logic Pro that measures your mix, compares it with a
-song you like, and tells you what to fix in plain English.** Built from scratch
-in C++20 with JUCE 8.
+**A big, customizable frequency visualizer and mix coach for Logic Pro.** It shows
+your mix, measures it, compares it with a song you like, and tells you what to fix
+in plain English. Built from scratch in C++20 with JUCE 8.
 
-![MixCoach comparing a mix with a reference song](docs/screenshot.png)
+![The visualizer with the meters beside it](docs/visualizer.png)
+
+| Ridges style | Full meters |
+|---|---|
+| ![The Ridges style](docs/ridges.png) | ![The full meters](docs/screenshot.png) |
 
 *Shown with generated test audio.*
 
 ## What it does
 
+- **Visualizer:** one button fills the window with a smooth frequency graph
+  and moves every meter into a strip beside it. Choose from six styles
+  (Curve, Bars, Blocks, Dots, Mirror, Ridges) and seven color themes, or pick your
+  own colors. Adjust line, fill, glow, motion, detail, height and tilt. Point at the
+  graph to read the frequency, note and level. The look is saved with your project.
 - **Levels:** momentary, short-term and integrated loudness (LUFS), loudness
   range, and true peak with a limit you choose.
 - **Tone:** a third-octave spectrum of your mix against a reference song, matched
@@ -30,19 +39,24 @@ switched off during offline bounces.
 
 ## Use it
 
-1. In Logic, add **Audio Units > Mid Productions > MixCoach** as the last plug-in
+1. In Logic, add **Audio Units > Mid Productions > Mix Visualizer** as the last plug-in
    on the Stereo Out.
 2. Drop a finished song you like onto the window, or click **Load reference**.
 3. Click **Reset** and play your song from start to finish.
 4. Read the coach, fix one thing, and play that section again.
+5. Click **Visualizer** for the big graph, and **Customize** to change how it looks.
 
 ## Install
 
-Requires macOS 11 or later. Download the `MixCoach-installer` artifact from the
+Requires macOS 11 or later. Download the `MixVisualizer-installer` artifact from the
 latest successful run on the
 [Actions page](https://github.com/thomaslapus/MixCoach/actions) (you need to be
 signed in to GitHub). The installer is **not signed or notarised**, so macOS will
 warn you about it. Building it yourself avoids that.
+
+This plug-in was called MixCoach up to version 1.0. Delete `MixCoach.component` from
+`Library/Audio/Plug-Ins/Components` if you installed it. Projects that used it open
+with Mix Visualizer.
 
 ## Build
 
@@ -66,7 +80,9 @@ To make an installer, run `scripts/make-installer.sh`.
 flowchart LR
     Host[Logic Pro] --> Audio[Audio thread: measure the mix]
     Audio --> Atomics[Lock-free readings and timeline]
-    Atomics --> Window[Window: meters and coach]
+    Atomics --> Window[Window: meters, coach and visualizer]
+    Audio --> Feed[Lock-free audio feed]
+    Feed --> Window
     File[Reference song] --> Loader[Background thread: measure and resample]
     Loader --> Window
     Loader --> Audio
@@ -84,7 +100,8 @@ Some decisions worth knowing about:
   allocations while audio plays. Integrated loudness uses a fixed-size histogram,
   so memory use does not grow with song length.
 - **All measuring happens on the audio thread,** so nothing is skipped when an
-  offline bounce runs faster than real time.
+  offline bounce runs faster than real time. The visualizer is the exception: it only
+  needs the latest sound, so the window does that work itself.
 - **The mix and reference use the same analyser.** Comparing a song with itself
   shows less than 0.1 dB of difference in every band.
 - **Advice does not flicker.** Problems must last long enough to matter, and a
@@ -106,7 +123,9 @@ and [pluginval](https://github.com/Tracktion/pluginval) at its highest strictnes
 
 **CPU:** on an Apple silicon Mac with a 128-sample buffer, the audio code uses
 about 0.6% of the available time at 48 kHz and 0.8% at 96 kHz. Measure your own
-with `MixCoachTests --benchmark`.
+with `MixVisualizerTests --benchmark`. Drawing the graph on a Retina screen takes 4 to 6 ms a
+frame at the default size. If it ever takes longer, the frame rate drops so that
+Logic's own windows stay responsive.
 
 ## Known limits
 
@@ -126,4 +145,4 @@ limiter, and finding tracks that clash with each other.
 
 ## License
 
-[GNU AGPLv3](LICENSE). MixCoach uses [JUCE](https://juce.com) under the same license.
+[GNU AGPLv3](LICENSE). Mix Visualizer uses [JUCE](https://juce.com) under the same license.

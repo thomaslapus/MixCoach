@@ -5,10 +5,10 @@ namespace
 constexpr auto audioFiles = "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.m4a;*.aac;*.caf;*.ogg";
 }
 
-MixCoachEditor::LevelControl::LevelControl (MixCoachEditor& editor, const char* id, const juce::String& name,
+MixVisualizerEditor::LevelControl::LevelControl (MixVisualizerEditor& editor, const char* id, const juce::String& name,
                                             const juce::String& unit, const juce::String& help)
     : label ({}, name),
-      attachment (editor.mixCoach.parameters, id, slider)
+      attachment (editor.mixProcessor.parameters, id, slider)
 {
     label.setColour (juce::Label::textColourId, theme::dimText);
     label.setJustificationType (juce::Justification::centredRight);
@@ -26,13 +26,14 @@ MixCoachEditor::LevelControl::LevelControl (MixCoachEditor& editor, const char* 
     editor.addAndMakeVisible (slider);
 }
 
-MixCoachEditor::MixCoachEditor (MixCoachProcessor& processorToEdit)
+MixVisualizerEditor::MixVisualizerEditor (MixVisualizerProcessor& processorToEdit)
     : AudioProcessorEditor (processorToEdit),
-      mixCoach (processorToEdit),
-      target (*this, MixCoachProcessor::loudnessTargetId, "Target", "LUFS", "The integrated loudness you are aiming for"),
-      limit (*this, MixCoachProcessor::peakLimitId, "Peak limit", "dBTP", "Warn when the true peak goes above this level")
+      mixProcessor (processorToEdit),
+      target (*this, MixVisualizerProcessor::loudnessTargetId, "Target", "LUFS", "The integrated loudness you are aiming for"),
+      limit (*this, MixVisualizerProcessor::peakLimitId, "Peak limit", "dBTP", "Warn when the true peak goes above this level"),
+      visualizer (processorToEdit)
 {
-    for (auto* button : { &mixButton, &referenceButton, &loadButton, &resetButton })
+    for (auto* button : { &mixButton, &referenceButton, &loadButton, &resetButton, &visualizerButton, &customiseButton })
     {
         button->setColour (juce::TextButton::buttonColourId, theme::panel);
         button->setColour (juce::TextButton::textColourOffId, theme::text);
@@ -43,19 +44,19 @@ MixCoachEditor::MixCoachEditor (MixCoachProcessor& processorToEdit)
     mixButton.setColour (juce::TextButton::buttonOnColourId, theme::mix);
     mixButton.setConnectedEdges (juce::Button::ConnectedOnRight);
     mixButton.setTooltip ("Hear your mix");
-    mixButton.onClick = [this] { mixCoach.setListeningToReference (false); refresh(); };
+    mixButton.onClick = [this] { mixProcessor.setListeningToReference (false); refresh(); };
 
     referenceButton.setColour (juce::TextButton::buttonOnColourId, theme::reference);
     referenceButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
     referenceButton.setTooltip ("Hear the reference at the same loudness as your mix");
-    referenceButton.onClick = [this] { mixCoach.setListeningToReference (true); refresh(); };
+    referenceButton.onClick = [this] { mixProcessor.setListeningToReference (true); refresh(); };
 
     loadButton.onClick = [this] { chooseReference(); };
 
     resetButton.setTooltip ("Clear all readings and start measuring again");
     resetButton.onClick = [this]
     {
-        mixCoach.requestReset();
+        mixProcessor.requestReset();
         displayedPeak = MeterReadings::silence;
         framesUntilCoach = 0;
         refresh();
@@ -64,32 +65,72 @@ MixCoachEditor::MixCoachEditor (MixCoachProcessor& processorToEdit)
     for (auto* view : std::initializer_list<juce::Component*> { &levels, &spectrum, &stereo, &timeline, &coachView })
         addAndMakeVisible (view);
 
+    addChildComponent (visualizer);
+    addChildComponent (visualControls);
+    customiseButton.toFront (false); // it sits on the graph
+
+    visualizerButton.setColour (juce::TextButton::buttonOnColourId, theme::mix);
+    visualizerButton.setTooltip ("Switch between the big frequency graph and the full meters");
+    visualizerButton.onClick = [this] { auto s = visuals; s.open = ! s.open; changeVisuals (s); };
+    customiseButton.setColour (juce::TextButton::buttonOnColourId, theme::mix);
+    customiseButton.setTooltip ("Change the style, colors and lines of the graph");
+    customiseButton.onClick = [this] { auto s = visuals; s.customising = ! s.customising; changeVisuals (s); };
+    visualControls.onChange = [this] (const VisualSettings& changed) { changeVisuals (changed); };
+    showVisuals (mixProcessor.getVisualSettings());
+
     setResizable (true, true);
-    setResizeLimits (900, 660, 1800, 1320);
-    setSize (980, 700);
+    setResizeLimits (980, 660, 2560, 1600);
+    setSize (1040, 720);
     refresh();
     startTimerHz (framesPerSecond);
 }
 
-MixCoachEditor::~MixCoachEditor()
+MixVisualizerEditor::~MixVisualizerEditor()
 {
     // Without the window there would be no sign that the reference is playing.
-    mixCoach.setListeningToReference (false);
+    mixProcessor.setListeningToReference (false);
 }
 
-float MixCoachEditor::getParameter (const char* id) const
+float MixVisualizerEditor::getParameter (const char* id) const
 {
-    return mixCoach.parameters.getRawParameterValue (id)->load();
+    return mixProcessor.parameters.getRawParameterValue (id)->load();
 }
 
-void MixCoachEditor::refresh()
+void MixVisualizerEditor::changeVisuals (const VisualSettings& settings)
 {
-    auto readings = mixCoach.getReadings();
-    const auto reference = mixCoach.getReference();
+    mixProcessor.setVisualSettings (settings);
+    showVisuals (settings);
+}
+
+void MixVisualizerEditor::showVisuals (const VisualSettings& settings)
+{
+    visuals = settings;
+    visualizer.setSettings (settings);
+    visualControls.setSettings (settings);
+    visualizerButton.setToggleState (settings.open, juce::dontSendNotification);
+    customiseButton.setToggleState (settings.customising, juce::dontSendNotification);
+
+    for (auto* panel : std::initializer_list<Panel*> { &levels, &spectrum, &stereo, &timeline, &coachView })
+        panel->setCompact (settings.open);
+
+    visualizer.setVisible (settings.open);
+    customiseButton.setVisible (settings.open);
+    visualControls.setVisible (settings.open && settings.customising);
+    resized();
+}
+
+void MixVisualizerEditor::refresh()
+{
+    // The host may have loaded a preset or used undo.
+    if (const auto settings = mixProcessor.getVisualSettings(); settings != visuals)
+        showVisuals (settings);
+
+    auto readings = mixProcessor.getReadings();
+    const auto reference = mixProcessor.getReference();
 
     // Some hosts stop calling plug-ins when playback stops. Clear the live
     // values then, but keep the totals so they can still be read.
-    const auto blockCount = mixCoach.getBlockCount();
+    const auto blockCount = mixProcessor.getBlockCount();
     framesWithoutAudio = blockCount == lastBlockCount ? framesWithoutAudio + 1 : 0;
     lastBlockCount = blockCount;
 
@@ -100,13 +141,13 @@ void MixCoachEditor::refresh()
     }
 
     // Jump up to new peaks at once, then fall at 20 dB per second.
-    displayedPeak = juce::jmax (mixCoach.takeRecentTruePeak(), displayedPeak - 20.0f / framesPerSecond);
+    displayedPeak = juce::jmax (mixProcessor.takeRecentTruePeak(), displayedPeak - 20.0f / framesPerSecond);
 
     if (displayedPeak < -60.0f)
         displayedPeak = MeterReadings::silence;
 
-    const auto isReady = reference.status == MixCoachProcessor::ReferenceStatus::ready;
-    const auto isListening = isReady && mixCoach.isListeningToReference();
+    const auto isReady = reference.status == MixVisualizerProcessor::ReferenceStatus::ready;
+    const auto isListening = isReady && mixProcessor.isListeningToReference();
     mixButton.setToggleState (! isListening, juce::dontSendNotification);
     referenceButton.setToggleState (isListening, juce::dontSendNotification);
     referenceButton.setEnabled (isReady);
@@ -117,7 +158,7 @@ void MixCoachEditor::refresh()
         repaint();
     }
 
-    levels.update (readings, displayedPeak, getParameter (MixCoachProcessor::peakLimitId));
+    levels.update (readings, displayedPeak, getParameter (MixVisualizerProcessor::peakLimitId));
     spectrum.update (readings, reference);
     stereo.update (readings);
 
@@ -128,20 +169,20 @@ void MixCoachEditor::refresh()
     }
 }
 
-void MixCoachEditor::updateCoach (const MeterReadings& readings, const MixCoachProcessor::ReferenceInfo& reference)
+void MixVisualizerEditor::updateCoach (const MeterReadings& readings, const MixVisualizerProcessor::ReferenceInfo& reference)
 {
-    mixcoach::CoachInput input;
+    mixdsp::CoachInput input;
     input.mix = readings.getProfile();
     input.reference = reference.track != nullptr ? &reference.track->profile : nullptr;
-    input.timeline = mixCoach.getTimeline();
-    input.peakLimit = static_cast<double> (getParameter (MixCoachProcessor::peakLimitId));
-    input.loudnessTarget = static_cast<double> (getParameter (MixCoachProcessor::loudnessTargetId));
+    input.timeline = mixProcessor.getTimeline();
+    input.peakLimit = static_cast<double> (getParameter (MixVisualizerProcessor::peakLimitId));
+    input.loudnessTarget = static_cast<double> (getParameter (MixVisualizerProcessor::loudnessTargetId));
 
     coachView.update (coach.evaluate (input), readings.measuredSeconds, reference.track != nullptr);
-    timeline.update (std::move (input.timeline), getParameter (MixCoachProcessor::peakLimitId));
+    timeline.update (std::move (input.timeline), getParameter (MixVisualizerProcessor::peakLimitId));
 }
 
-void MixCoachEditor::chooseReference()
+void MixVisualizerEditor::chooseReference()
 {
     chooser = std::make_unique<juce::FileChooser> ("Choose a reference song",
                                                    juce::File::getSpecialLocation (juce::File::userMusicDirectory), audioFiles);
@@ -149,32 +190,34 @@ void MixCoachEditor::chooseReference()
                           [this] (const juce::FileChooser& finished)
     {
         if (finished.getResult() != juce::File())
-            mixCoach.setReferenceFile (finished.getResult());
+            mixProcessor.setReferenceFile (finished.getResult());
     });
 }
 
-bool MixCoachEditor::isInterestedInFileDrag (const juce::StringArray& files)
+bool MixVisualizerEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
     const juce::WildcardFileFilter filter (audioFiles, {}, {});
     return files.size() == 1 && filter.isFileSuitable (juce::File (files[0]));
 }
 
-void MixCoachEditor::filesDropped (const juce::StringArray& files, int, int)
+void MixVisualizerEditor::filesDropped (const juce::StringArray& files, int, int)
 {
-    mixCoach.setReferenceFile (juce::File (files[0]));
+    mixProcessor.setReferenceFile (juce::File (files[0]));
 }
 
-void MixCoachEditor::resized()
+void MixVisualizerEditor::resized()
 {
     constexpr int gap = 12;
     auto area = getLocalBounds().reduced (16);
 
     auto header = area.removeFromTop (28);
-    header.removeFromLeft (116);
+    header.removeFromLeft (152);
     mixButton.setBounds (header.removeFromLeft (58));
     referenceButton.setBounds (header.removeFromLeft (88));
     header.removeFromLeft (gap);
     loadButton.setBounds (header.removeFromLeft (126));
+    header.removeFromLeft (gap);
+    visualizerButton.setBounds (header.removeFromLeft (88));
     resetButton.setBounds (header.removeFromRight (60));
     header.removeFromRight (gap);
     limit.slider.setBounds (header.removeFromRight (92));
@@ -184,6 +227,43 @@ void MixCoachEditor::resized()
 
     area.removeFromTop (showingBanner ? 36 : gap);
 
+    if (visuals.open)
+        layOutVisualizer (area);
+    else
+        layOutMeters (area);
+}
+
+void MixVisualizerEditor::layOutVisualizer (juce::Rectangle<int> area)
+{
+    constexpr int gap = 8;
+    auto strip = area.removeFromRight (juce::jlimit (250, 330, area.getWidth() * 22 / 100));
+    area.removeFromRight (gap);
+
+    // The meters need a certain height. Extra height goes mostly to the coach.
+    const auto spare = juce::jmax (0, strip.getHeight() - 570);
+    levels.setBounds (strip.removeFromTop (172));
+    strip.removeFromTop (gap);
+    spectrum.setBounds (strip.removeFromTop (82 + spare / 5));
+    strip.removeFromTop (gap);
+    stereo.setBounds (strip.removeFromTop (62));
+    strip.removeFromTop (gap);
+    timeline.setBounds (strip.removeFromTop (78 + spare / 8));
+    strip.removeFromTop (gap);
+    coachView.setBounds (strip);
+
+    if (visuals.customising)
+    {
+        visualControls.setBounds (area.removeFromBottom (VisualControls::height));
+        area.removeFromBottom (gap);
+    }
+
+    visualizer.setBounds (area);
+    customiseButton.setBounds (area.getRight() - 98, area.getY() + 9, 88, 26);
+}
+
+void MixVisualizerEditor::layOutMeters (juce::Rectangle<int> area)
+{
+    constexpr int gap = 12;
     coachView.setBounds (area.removeFromBottom (juce::jmax (166, area.getHeight() * 26 / 100)));
     area.removeFromBottom (gap);
     timeline.setBounds (area.removeFromBottom (juce::jmax (116, area.getHeight() * 28 / 100)));
@@ -196,14 +276,14 @@ void MixCoachEditor::resized()
     spectrum.setBounds (area);
 }
 
-void MixCoachEditor::paint (juce::Graphics& g)
+void MixVisualizerEditor::paint (juce::Graphics& g)
 {
     g.fillAll (theme::background);
     auto area = getLocalBounds().reduced (16);
 
     g.setColour (theme::text);
     g.setFont (theme::font (20.0f, true));
-    g.drawText ("MixCoach", area.removeFromTop (28), juce::Justification::centredLeft);
+    g.drawText ("Mix Visualizer", area.removeFromTop (28), juce::Justification::centredLeft);
 
     if (showingBanner)
     {

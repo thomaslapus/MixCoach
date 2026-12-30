@@ -1,8 +1,10 @@
 #pragma once
 
 #include "ReferenceTrack.h"
+#include "VisualSettings.h"
 
 #include <Analyser.h>
+#include <SampleFeed.h>
 #include <StereoMeter.h>
 #include <Timeline.h>
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -23,21 +25,21 @@ struct MeterReadings
     float measuredSeconds = 0;
     float correlation = silence;
     float width = silence;
-    mixcoach::SpectrumMeter::Bands spectrum {};
-    mixcoach::SpectrumMeter::Bands averageSpectrum {};
+    mixdsp::SpectrumMeter::Bands spectrum {};
+    mixdsp::SpectrumMeter::Bands averageSpectrum {};
 
-    mixcoach::MixProfile getProfile() const
+    mixdsp::MixProfile getProfile() const
     {
         return { integrated, range, maximumTruePeak, measuredSeconds, averageSpectrum };
     }
 };
 
 /** Analyses the audio passing through it, and changes it only while the user listens to the reference. */
-class MixCoachProcessor final : public juce::AudioProcessor
+class MixVisualizerProcessor final : public juce::AudioProcessor
 {
 public:
-    MixCoachProcessor();
-    ~MixCoachProcessor() override;
+    MixVisualizerProcessor();
+    ~MixVisualizerProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override                            {}
@@ -76,7 +78,7 @@ public:
     void requestReset() noexcept                  { resetPending = true; }
 
     /** Every measured second of the song so far. Allocates, so not for the audio thread. */
-    std::vector<mixcoach::TimelineCell> getTimeline() const;
+    std::vector<mixdsp::TimelineCell> getTimeline() const;
 
     enum class ReferenceStatus { none, loading, ready, failed };
 
@@ -97,12 +99,19 @@ public:
     void setListeningToReference (bool shouldListen) noexcept   { listening = shouldListen; }
     bool isListeningToReference() const noexcept                { return listening; }
 
+    /** The latest audio of the mix, for the visualizer. Safe to read from any thread. */
+    const mixdsp::SampleFeed& getFeed() const noexcept          { return feed; }
+
+    /** How the visualizer looks. Saved with the project. */
+    VisualSettings getVisualSettings() const;
+    void setVisualSettings (const VisualSettings&);
+
     static constexpr auto peakLimitId = "peakLimit";
     static constexpr auto loudnessTargetId = "loudnessTarget";
     juce::AudioProcessorValueTreeState parameters;
 
 private:
-    using AtomicBands = std::array<std::atomic<float>, mixcoach::SpectrumMeter::numBands>;
+    using AtomicBands = std::array<std::atomic<float>, mixdsp::SpectrumMeter::numBands>;
 
     void clearMeasurements() noexcept;
     void measure (const juce::AudioBuffer<float>&) noexcept;
@@ -111,9 +120,9 @@ private:
     void publishReadings() noexcept;
 
     // Audio thread only.
-    mixcoach::Analyser analyser;
-    mixcoach::StereoMeter stereo;
-    mixcoach::TimelineCell cell;
+    mixdsp::Analyser analyser;
+    mixdsp::StereoMeter stereo;
+    mixdsp::TimelineCell cell;
     int cellSecond = -1;
     double cellPresence = 0, cellTotal = 0;
     std::uint32_t lastFrame = 0;
@@ -131,7 +140,8 @@ private:
     AtomicBands spectrum {}, averageSpectrum {};
     std::atomic<float> recentPeakGain { 0.0f };
     std::atomic<juce::uint32> blockCount { 0 };
-    mixcoach::Timeline timeline;
+    mixdsp::Timeline timeline;
+    mixdsp::SampleFeed feed;
 
     std::atomic<bool> resetPending { false }, listening { false };
     static_assert (std::atomic<float>::is_always_lock_free);
@@ -142,12 +152,15 @@ private:
     std::shared_ptr<const ReferenceTrack> playbackTrack;
     bool playbackTrackChanged = false;
 
+    juce::CriticalSection visualLock;
+    VisualSettings visualSettings;
+
     juce::CriticalSection referenceLock;
     ReferenceInfo reference;
     juce::File referenceFile;
     double referenceRate = 0;
     std::atomic<int> referenceRequest { 0 };
-    juce::ThreadPool loader { juce::ThreadPoolOptions().withThreadName ("MixCoach reference").withNumberOfThreads (1) };
+    juce::ThreadPool loader { juce::ThreadPoolOptions().withThreadName ("Mix Visualizer reference").withNumberOfThreads (1) };
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixCoachProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixVisualizerProcessor)
 };

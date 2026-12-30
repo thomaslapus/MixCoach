@@ -4,8 +4,8 @@
 #include <StereoMeter.h>
 #include <juce_core/juce_core.h>
 
-using mixcoach::SpectrumMeter;
-using mixcoach::StereoMeter;
+using mixdsp::SpectrumMeter;
+using mixdsp::StereoMeter;
 
 class SpectrumStereoTests final : public juce::UnitTest
 {

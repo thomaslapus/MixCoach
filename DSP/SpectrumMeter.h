@@ -1,10 +1,12 @@
 #pragma once
 
+#include "PowerSpectrum.h"
+
 #include <array>
 #include <cstdint>
 #include <vector>
 
-namespace mixcoach
+namespace mixdsp
 {
 /** Measures level in third-octave bands from 20 Hz to 20 kHz.
 
@@ -40,7 +42,6 @@ private:
     };
 
     void analyse() noexcept;
-    void transform() noexcept;
 
     int channelsInUse = 0;
     int size = 8192;
@@ -48,8 +49,8 @@ private:
     int samplesUntilFrame = 0;
     float scale = 0;
 
-    std::vector<float> left, right, window, real, imaginary, cosines, sines;
-    std::vector<int> reversed;
+    std::vector<float> left, right;
+    PowerSpectrum spectrum;
     std::array<BandBins, numBands> bandBins {};
     std::array<double, numBands> totals {};
     std::uint64_t framesAveraged = 0;

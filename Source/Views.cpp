@@ -3,7 +3,7 @@
 #include <cmath>
 
 using juce::Justification;
-using mixcoach::SpectrumMeter;
+using mixdsp::SpectrumMeter;
 
 namespace
 {
@@ -18,9 +18,9 @@ juce::String timeName (int seconds)
 }
 
 void drawBar (juce::Graphics& g, juce::Rectangle<int> row, const juce::String& name, const juce::String& unit,
-              float value, float low, float high, bool warn)
+              float value, float low, float high, bool warn, bool compact)
 {
-    auto labels = row.removeFromTop (20);
+    auto labels = row.removeFromTop (compact ? 17 : 20);
     g.setFont (theme::font (13.0f));
     g.setColour (theme::dimText);
     g.drawText (name, labels, Justification::centredLeft);
@@ -29,9 +29,9 @@ void drawBar (juce::Graphics& g, juce::Rectangle<int> row, const juce::String& n
     g.setFont (theme::font (15.0f, true));
     g.drawText (theme::format (value), labels, Justification::centredRight);
 
-    const auto bar = row.removeFromTop (8).toFloat();
+    const auto bar = row.removeFromTop (compact ? 5 : 8).toFloat();
     g.setColour (theme::track);
-    g.fillRoundedRectangle (bar, 3.0f);
+    g.fillRoundedRectangle (bar, compact ? 2.0f : 3.0f);
 
     if (value > low)
     {
@@ -46,20 +46,26 @@ juce::String theme::format (float value)
     return std::isfinite (value) ? juce::String (value, 1) : juce::String ("--");
 }
 
+void Panel::setCompact (bool shouldBeCompact)
+{
+    compact = shouldBeCompact;
+    repaint();
+}
+
 void Panel::paint (juce::Graphics& g)
 {
     g.setColour (theme::panel);
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
 
-    auto area = getLocalBounds().reduced (14, 10);
-    auto header = area.removeFromTop (20);
+    auto area = compact ? getLocalBounds().reduced (10, 6) : getLocalBounds().reduced (14, 10);
+    auto header = area.removeFromTop (compact ? 16 : 20);
     g.setColour (theme::text);
-    g.setFont (theme::font (14.0f, true));
-    g.drawText (title, header.removeFromLeft (80), Justification::centredLeft);
+    g.setFont (theme::font (compact ? 12.5f : 14.0f, true));
+    g.drawText (title, header.removeFromLeft (compact ? 58 : 80), Justification::centredLeft);
     g.setColour (theme::dimText);
-    g.setFont (theme::font (13.0f));
+    g.setFont (theme::font (compact ? 11.5f : 13.0f));
     g.drawText (getNote(), header, Justification::centredRight);
-    area.removeFromTop (6);
+    area.removeFromTop (compact ? 3 : 6);
     paintContent (g, area);
 }
 
@@ -91,6 +97,24 @@ void LevelView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
         g.drawText (theme::format (value), row, Justification::centredLeft);
     };
 
+    const auto drawBars = [&]
+    {
+        const auto rowHeight = area.getHeight() / 3;
+        drawBar (g, area.removeFromTop (rowHeight), "Momentary", "LUFS", readings.momentary, -60, 3, false, compact);
+        drawBar (g, area.removeFromTop (rowHeight), "Short-term", "LUFS", readings.shortTerm, -60, 3, false, compact);
+        drawBar (g, area.removeFromTop (rowHeight), "True peak", "dBTP", peak, -60, 3, peak > limit, compact);
+    };
+
+    if (compact)
+    {
+        auto numbers = area.removeFromTop (60);
+        drawNumber (numbers.removeFromLeft (numbers.getWidth() / 2 - 4), "Integrated", "LUFS", readings.integrated, {}, false);
+        drawNumber (numbers.withTrimmedLeft (8), "Highest peak", "dBTP", readings.maximumTruePeak, over ? "Over" : "", over);
+        area.removeFromTop (4);
+        drawBars();
+        return;
+    }
+
     const auto unitHeight = static_cast<float> (area.getHeight()) / 100.0f;
     const auto numberHeight = juce::roundToInt (unitHeight * 27.0f);
 
@@ -103,14 +127,11 @@ void LevelView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
                 over);
     area.removeFromTop (juce::roundToInt (unitHeight * 4.0f));
 
-    const auto rowHeight = area.getHeight() / 3;
-    drawBar (g, area.removeFromTop (rowHeight), "Momentary", "LUFS", readings.momentary, -60, 3, false);
-    drawBar (g, area.removeFromTop (rowHeight), "Short-term", "LUFS", readings.shortTerm, -60, 3, false);
-    drawBar (g, area.removeFromTop (rowHeight), "True peak", "dBTP", peak, -60, 3, peak > limit);
+    drawBars();
 }
 
 //==============================================================================
-void SpectrumView::update (const MeterReadings& newReadings, const MixCoachProcessor::ReferenceInfo& newReference)
+void SpectrumView::update (const MeterReadings& newReadings, const MixVisualizerProcessor::ReferenceInfo& newReference)
 {
     readings = newReadings;
     reference = newReference;
@@ -123,7 +144,7 @@ void SpectrumView::update (const MeterReadings& newReadings, const MixCoachProce
 
 juce::String SpectrumView::getNote() const
 {
-    using Status = MixCoachProcessor::ReferenceStatus;
+    using Status = MixVisualizerProcessor::ReferenceStatus;
 
     switch (reference.status)
     {
@@ -133,7 +154,7 @@ juce::String SpectrumView::getNote() const
         case Status::none:      break;
     }
 
-    return "Drop a song here to compare it with your mix";
+    return compact ? "No reference loaded" : "Drop a song here to compare it with your mix";
 }
 
 void SpectrumView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
@@ -142,7 +163,7 @@ void SpectrumView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
     const auto hasReference = reference.track != nullptr;
     const auto hasMix = std::isfinite (readings.integrated);
 
-    auto legend = area.removeFromTop (18);
+    auto legend = area.removeFromTop (compact ? 0 : 18);
     const auto drawKey = [&] (const juce::String& name, juce::Colour colour, bool dashed)
     {
         auto line = legend.removeFromLeft (22).toFloat().withSizeKeepingCentre (18.0f, 2.0f);
@@ -161,12 +182,13 @@ void SpectrumView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
         g.drawText (name, legend.removeFromLeft (dashed ? 160 : 92), Justification::centredLeft);
     };
 
-    drawKey ("Mix average", theme::mix, false);
-    if (hasReference)
+    if (! compact)
+        drawKey ("Mix average", theme::mix, false);
+    if (hasReference && ! compact)
         drawKey ("Reference, loudness matched", theme::reference, true);
 
-    auto axis = area.removeFromBottom (16);
-    auto differenceArea = hasReference ? area.removeFromBottom (area.getHeight() / 3) : juce::Rectangle<int>();
+    auto axis = area.removeFromBottom (compact ? 0 : 16);
+    auto differenceArea = hasReference && ! compact ? area.removeFromBottom (area.getHeight() / 3) : juce::Rectangle<int>();
     const auto plot = area.reduced (0, 4).toFloat();
 
     const auto bandWidth = plot.getWidth() / static_cast<float> (SpectrumMeter::numBands);
@@ -179,6 +201,8 @@ void SpectrumView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
     {
         g.setColour (theme::track);
         g.drawVerticalLine (juce::roundToInt (xFor (band)), plot.getY(), static_cast<float> (axis.getY()));
+        if (compact)
+            continue;
         g.setColour (theme::dimText);
         g.drawText (name, juce::Rectangle<float> (xFor (band) - 20.0f, static_cast<float> (axis.getY()), 40.0f, 16.0f), Justification::centred);
     }
@@ -217,7 +241,7 @@ void SpectrumView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
         g.strokePath (pathFor (readings.averageSpectrum, 0.0f), stroke);
     }
 
-    if (! hasReference)
+    if (! hasReference || compact)
         return;
 
     g.setColour (theme::dimText);
@@ -231,7 +255,7 @@ void SpectrumView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
     if (! hasMix)
         return;
 
-    const auto difference = mixcoach::compareTone (readings.getProfile(), reference.track->profile);
+    const auto difference = mixdsp::compareTone (readings.getProfile(), reference.track->profile);
 
     for (std::size_t i = 0; i < difference.size(); ++i)
     {
@@ -256,18 +280,19 @@ void StereoView::update (const MeterReadings& readings)
 
 void StereoView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
 {
-    const auto draw = [&g] (juce::Rectangle<int> row, const juce::String& name, const juce::String& value,
+    const auto draw = [&g, this] (juce::Rectangle<int> row, const juce::String& name, const juce::String& value,
                             float position, const juce::StringArray& labels, bool warn, bool fromCentre)
     {
         g.setFont (theme::font (13.0f));
         g.setColour (theme::dimText);
-        g.drawText (name, row.removeFromTop (18), Justification::centredLeft);
+        auto line = row.removeFromTop (18);
+        g.drawText (name, line, Justification::centredLeft);
         g.setColour (warn ? theme::warning : theme::text);
-        g.setFont (theme::font (28.0f, true));
-        g.drawText (value, row.removeFromTop (34), Justification::centredLeft);
+        g.setFont (theme::font (compact ? 15.0f : 28.0f, true));
+        g.drawText (value, compact ? line : row.removeFromTop (34), compact ? Justification::centredRight : Justification::centredLeft);
         row.removeFromTop (6);
 
-        const auto bar = row.removeFromTop (8).toFloat();
+        const auto bar = row.removeFromTop (compact ? 5 : 8).toFloat();
         g.setColour (theme::track);
         g.fillRoundedRectangle (bar, 3.0f);
 
@@ -280,6 +305,9 @@ void StereoView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
             g.fillRect (juce::Rectangle<float> (x - 1.5f, bar.getY() - 3.0f, 3.0f, bar.getHeight() + 6.0f));
         }
 
+        if (compact)
+            return;
+
         row.removeFromTop (5);
         const auto scale = row.removeFromTop (16);
         g.setColour (theme::dimText);
@@ -290,14 +318,18 @@ void StereoView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
     };
 
     const auto active = std::isfinite (correlation);
-    draw (area.removeFromTop (area.getHeight() / 2), "Correlation", active ? juce::String (correlation, 2) : juce::String ("--"),
+    const auto first = compact ? area.removeFromLeft (area.getWidth() / 2 - 8) : area.removeFromTop (area.getHeight() / 2);
+    if (compact)
+        area.removeFromLeft (16);
+
+    draw (first, "Correlation", active ? juce::String (correlation, 2) : juce::String ("--"),
           active ? (correlation + 1.0f) * 0.5f : -1.0f, { "-1", "0", "+1" }, active && correlation < -0.1f, true);
     draw (area, "Width", active ? juce::String (juce::roundToInt (width * 100.0f)) + "%" : juce::String ("--"),
           active ? width : -1.0f, { "Mono", "", "Out of phase" }, false, false);
 }
 
 //==============================================================================
-void TimelineView::update (std::vector<mixcoach::TimelineCell> newCells, float peakLimit)
+void TimelineView::update (std::vector<mixdsp::TimelineCell> newCells, float peakLimit)
 {
     cells = std::move (newCells);
     limit = peakLimit;
@@ -326,9 +358,13 @@ void TimelineView::mouseExit (const juce::MouseEvent&)
 juce::String TimelineView::getNote() const
 {
     if (hovered < 0 || hovered >= static_cast<int> (cells.size()) || cells[static_cast<std::size_t> (hovered)].isEmpty())
-        return cells.empty() ? "Play your song to fill this in" : "Short-term loudness. Point at it for details";
+        return cells.empty() ? compact ? "Play to fill this in" : "Play your song to fill this in" : compact ? "Loudness" : "Short-term loudness. Point at it for details";
 
     const auto& cell = cells[static_cast<std::size_t> (hovered)];
+    if (compact)
+        return (cell.bar > 0 ? "Bar " + juce::String (cell.bar) : timeName (hovered))
+             + ": " + theme::format (cell.loudness) + " LUFS, " + theme::format (cell.truePeak) + " dBTP";
+
     return (cell.bar > 0 ? "Bar " + juce::String (cell.bar) + ", " : juce::String()) + timeName (hovered)
          + ":  " + theme::format (cell.loudness) + " LUFS,  " + theme::format (cell.truePeak)
          + " dBTP,  correlation " + juce::String (cell.correlation, 2);
@@ -337,17 +373,20 @@ juce::String TimelineView::getNote() const
 void TimelineView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
 {
     constexpr float low = -40.0f, high = 0.0f;
-    auto key = area.removeFromRight (92);
-    auto axis = area.removeFromBottom (16);
+    auto key = area.removeFromRight (compact ? 0 : 92);
+    auto axis = area.removeFromBottom (compact ? 0 : 16);
     auto monoRow = area.removeFromBottom (8);
     auto peakRow = area.removeFromTop (8);
     graph = area;
 
     g.setFont (theme::font (12.0f));
-    g.setColour (theme::warning);
-    g.drawText ("Peak over limit", key.withHeight (14).translated (0, -3), Justification::centredRight);
-    g.setColour (theme::reference);
-    g.drawText ("Mono problem", key.withTop (monoRow.getY() - 3).withHeight (14), Justification::centredRight);
+    if (! compact)
+    {
+        g.setColour (theme::warning);
+        g.drawText ("Peak over limit", key.withHeight (14).translated (0, -3), Justification::centredRight);
+        g.setColour (theme::reference);
+        g.drawText ("Mono problem", key.withTop (monoRow.getY() - 3).withHeight (14), Justification::centredRight);
+    }
 
     g.setColour (theme::track);
     g.fillRect (graph.withHeight (1));
@@ -361,7 +400,7 @@ void TimelineView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
         const auto& cell = cells[static_cast<std::size_t> (i)];
         const auto x = static_cast<float> (graph.getX()) + static_cast<float> (i) * step;
 
-        if (juce::roundToInt (x) >= nextLabel && ! cell.isEmpty() && x + 50.0f < static_cast<float> (graph.getRight()))
+        if (! compact && juce::roundToInt (x) >= nextLabel && ! cell.isEmpty() && x + 50.0f < static_cast<float> (graph.getRight()))
         {
             g.setColour (theme::dimText);
             g.drawText (cell.bar > 0 ? "Bar " + juce::String (cell.bar) : timeName (i),
@@ -392,7 +431,7 @@ void TimelineView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
 }
 
 //==============================================================================
-void CoachView::update (std::vector<mixcoach::Advice> newAdvice, float measuredSeconds, bool hasReference)
+void CoachView::update (std::vector<mixdsp::Advice> newAdvice, float measuredSeconds, bool hasReference)
 {
     advice = std::move (newAdvice);
     seconds = measuredSeconds;
@@ -406,17 +445,30 @@ juce::String CoachView::getNote() const
     return hidden > 0 ? "Top 3 of " + juce::String (advice.size()) : juce::String();
 }
 
+juce::String CoachView::getTooltip()
+{
+    const auto position = getMouseXYRelative();
+
+    if (! compact || ! rows.contains (position))
+        return {};
+
+    const auto index = static_cast<std::size_t> ((position.y - rows.getY()) * 3 / rows.getHeight());
+    return index < advice.size() ? juce::String (advice[index].title + ". " + advice[index].detail) : juce::String();
+}
+
 void CoachView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
 {
+    rows = area;
+
     if (advice.empty())
     {
-        const auto listening = seconds < static_cast<float> (mixcoach::Coach::minimumSeconds);
+        const auto listening = seconds < static_cast<float> (mixdsp::Coach::minimumSeconds);
         g.setColour (listening ? theme::dimText : theme::text);
-        g.setFont (theme::font (15.0f));
+        g.setFont (theme::font (compact ? 13.0f : 15.0f));
         g.drawFittedText (listening ? juce::String ("Play at least 10 seconds of your mix to get advice. The whole song is best.")
                                     : comparing ? juce::String ("Nothing stands out. Levels, mono and tone are all within range.")
                                                 : juce::String ("Nothing stands out so far. Load a reference song to check the tone as well."),
-                          area, Justification::centredLeft, 2);
+                          area, Justification::centredLeft, compact ? 5 : 2);
         return;
     }
 
@@ -425,12 +477,29 @@ void CoachView::paintContent (juce::Graphics& g, juce::Rectangle<int> area)
     for (std::size_t i = 0; i < juce::jmin<std::size_t> (3, advice.size()); ++i)
     {
         auto row = area.removeFromTop (rowHeight);
-        const auto badge = row.removeFromLeft (32).withSizeKeepingCentre (22, 22).translated (-5, 0);
+        const auto badge = compact ? row.removeFromLeft (25).withSizeKeepingCentre (18, 18).translated (-3, 0)
+                                   : row.removeFromLeft (32).withSizeKeepingCentre (22, 22).translated (-5, 0);
         g.setColour (theme::track);
         g.fillEllipse (badge.toFloat());
         g.setColour (theme::text);
         g.setFont (theme::font (13.0f, true));
         g.drawText (juce::String (i + 1), badge, Justification::centred);
+
+        if (compact)
+        {
+            const auto hasRoom = rowHeight >= 52;
+            auto title = hasRoom ? row.removeFromTop (juce::jmax (18, rowHeight * 3 / 10)) : row;
+            g.setFont (theme::font (13.0f, true));
+            g.drawFittedText (advice[i].title, title, hasRoom ? Justification::bottomLeft : Justification::centredLeft, hasRoom && rowHeight < 110 ? 1 : 2, 0.8f);
+
+            if (hasRoom)
+            {
+                g.setColour (theme::dimText);
+                g.setFont (theme::font (11.5f));
+                g.drawFittedText (advice[i].detail, row, Justification::topLeft, juce::jmax (2, row.getHeight() / 13), 0.85f);
+            }
+            continue;
+        }
 
         auto lines = row.withSizeKeepingCentre (row.getWidth(), 38);
         g.setFont (theme::font (15.0f, true));

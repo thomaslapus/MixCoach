@@ -2,16 +2,18 @@
 
 #include "PluginProcessor.h"
 #include "Views.h"
+#include "VisualControls.h"
+#include "VisualizerView.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
-class MixCoachEditor final : public juce::AudioProcessorEditor,
+class MixVisualizerEditor final : public juce::AudioProcessorEditor,
                              public juce::FileDragAndDropTarget,
                              private juce::Timer
 {
 public:
-    explicit MixCoachEditor (MixCoachProcessor&);
-    ~MixCoachEditor() override;
+    explicit MixVisualizerEditor (MixVisualizerProcessor&);
+    ~MixVisualizerEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -22,29 +24,37 @@ public:
     /** Reads the latest values. Runs on a timer; tests can call it directly. */
     void refresh();
 
+    /** Moves the visualizer forward without waiting for its timer. */
+    void advance (double seconds)   { visualizer.advance (seconds); }
+
 private:
     static constexpr int framesPerSecond = 30;
 
     void timerCallback() override   { refresh(); }
     void chooseReference();
-    void updateCoach (const MeterReadings&, const MixCoachProcessor::ReferenceInfo&);
+    void changeVisuals (const VisualSettings&);
+    void showVisuals (const VisualSettings&);
+    void layOutMeters (juce::Rectangle<int>);
+    void layOutVisualizer (juce::Rectangle<int>);
+    void updateCoach (const MeterReadings&, const MixVisualizerProcessor::ReferenceInfo&);
     float getParameter (const char* id) const;
 
     /** A labelled value that can be dragged or typed. */
     struct LevelControl
     {
-        LevelControl (MixCoachEditor&, const char* id, const juce::String& name, const juce::String& unit, const juce::String& help);
+        LevelControl (MixVisualizerEditor&, const char* id, const juce::String& name, const juce::String& unit, const juce::String& help);
 
         juce::Label label;
         juce::Slider slider { juce::Slider::LinearBar, juce::Slider::NoTextBox };
         juce::AudioProcessorValueTreeState::SliderAttachment attachment;
     };
 
-    MixCoachProcessor& mixCoach;
+    MixVisualizerProcessor& mixProcessor;
     juce::SharedResourcePointer<juce::TooltipWindow> tooltips;
 
     juce::TextButton mixButton { "Mix" }, referenceButton { "Reference" };
     juce::TextButton loadButton { "Load reference..." }, resetButton { "Reset" };
+    juce::TextButton visualizerButton { "Visualizer" }, customiseButton { "Customize" };
     LevelControl target, limit;
     std::unique_ptr<juce::FileChooser> chooser;
 
@@ -53,7 +63,10 @@ private:
     StereoView stereo;
     TimelineView timeline;
     CoachView coachView;
-    mixcoach::Coach coach;
+    VisualizerView visualizer;
+    VisualControls visualControls;
+    VisualSettings visuals;
+    mixdsp::Coach coach;
 
     float displayedPeak = MeterReadings::silence;
     juce::uint32 lastBlockCount = 0;
@@ -61,5 +74,5 @@ private:
     int framesUntilCoach = 0;
     bool showingBanner = false;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixCoachEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixVisualizerEditor)
 };

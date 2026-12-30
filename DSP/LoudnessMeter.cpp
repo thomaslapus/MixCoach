@@ -4,7 +4,7 @@
 #include <cmath>
 #include <numbers>
 
-namespace mixcoach
+namespace mixdsp
 {
 void LoudnessMeter::prepare (double sampleRate, int numChannels)
 {

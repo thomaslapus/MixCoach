@@ -16,10 +16,10 @@ public:
                     checkBitExact (layout, sampleRate, blockSize);
 
         beginTest ("Adds no latency");
-        expectEquals (MixCoachProcessor().getLatencySamples(), 0);
+        expectEquals (MixVisualizerProcessor().getLatencySamples(), 0);
 
         beginTest ("Rejects layouts it cannot pass through");
-        MixCoachProcessor processor;
+        MixVisualizerProcessor processor;
         juce::AudioProcessor::BusesLayout monoToStereo;
         monoToStereo.inputBuses.add (juce::AudioChannelSet::mono());
         monoToStereo.outputBuses.add (juce::AudioChannelSet::stereo());
@@ -32,7 +32,7 @@ private:
         beginTest (channels.getDescription() + ", " + juce::String (sampleRate) + " Hz, "
                    + juce::String (blockSize) + " samples");
 
-        MixCoachProcessor processor;
+        MixVisualizerProcessor processor;
         juce::AudioProcessor::BusesLayout layout;
         layout.inputBuses.add (channels);
         layout.outputBuses.add (channels);

@@ -43,13 +43,13 @@ jobs:
           unzip -q "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/pluginval.app/Contents/MacOS/pluginval" \
             --strictness-level 10 --timeout-ms 60000 \
-            --validate "$HOME/Library/Audio/Plug-Ins/Components/MixCoach.component"
+            --validate "$HOME/Library/Audio/Plug-Ins/Components/Mix Visualizer.component"
 
       - name: Make installer
         run: scripts/make-installer.sh build/release
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MixCoach-installer
-          path: build/release/MixCoach-*.pkg
+          name: MixVisualizer-installer
+          path: build/release/MixVisualizer-*.pkg
           if-no-files-found: error

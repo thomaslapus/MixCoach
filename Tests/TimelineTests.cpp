@@ -14,7 +14,7 @@ public:
         signal.level = 0.05f;
         const auto quiet = signal.create();
 
-        MixCoachProcessor processor;
+        MixVisualizerProcessor processor;
         prepare (processor);
         FakePlayHead playHead;
 
@@ -55,7 +55,7 @@ public:
             playHead.seconds = position;
             play (processor, loud, &playHead);
         }
-        expect (static_cast<int> (processor.getTimeline().size()) <= mixcoach::Timeline::capacity);
+        expect (static_cast<int> (processor.getTimeline().size()) <= mixdsp::Timeline::capacity);
         processor.requestReset();
         expect (processor.getTimeline().empty());
 

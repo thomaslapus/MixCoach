@@ -33,7 +33,7 @@ public:
     void runTest() override
     {
         beginTest ("Publishes readings, then resets them");
-        MixCoachProcessor processor;
+        MixVisualizerProcessor processor;
         processor.setRateAndBufferSizeDetails (48000.0, 512);
         processor.prepareToPlay (48000.0, 512);
         expect (! std::isfinite (processor.getReadings().integrated));
@@ -89,12 +89,12 @@ public:
         expect (! std::isfinite (processor.getReadings().integrated));
 
         beginTest ("Saves and restores the peak limit");
-        auto* limit = processor.parameters.getParameter (MixCoachProcessor::peakLimitId);
+        auto* limit = processor.parameters.getParameter (MixVisualizerProcessor::peakLimitId);
         limit->setValueNotifyingHost (limit->convertTo0to1 (-2.5f));
         juce::MemoryBlock state;
         processor.getStateInformation (state);
 
-        MixCoachProcessor restored;
+        MixVisualizerProcessor restored;
         restored.setStateInformation (state.getData(), static_cast<int> (state.getSize()));
         expectWithinAbsoluteError (limitOf (restored), -2.5f, 0.01f);
 
@@ -103,7 +103,7 @@ public:
         juce::XmlElement oldXml ("MixCoachState");
         oldXml.setAttribute ("version", 1);
         juce::AudioProcessor::copyXmlToBinary (oldXml, oldState);
-        MixCoachProcessor older;
+        MixVisualizerProcessor older;
         older.setStateInformation (oldState.getData(), static_cast<int> (oldState.getSize()));
         expectWithinAbsoluteError (limitOf (older), -1.0f, 0.01f);
         older.setStateInformation ("nonsense", 8);
@@ -111,12 +111,12 @@ public:
     }
 
 private:
-    static float limitOf (MixCoachProcessor& processor)
+    static float limitOf (MixVisualizerProcessor& processor)
     {
-        return processor.parameters.getRawParameterValue (MixCoachProcessor::peakLimitId)->load();
+        return processor.parameters.getRawParameterValue (MixVisualizerProcessor::peakLimitId)->load();
     }
 
-    static void play (MixCoachProcessor& processor, double level, double seconds)
+    static void play (MixVisualizerProcessor& processor, double level, double seconds)
     {
         const auto samples = ToneBuilder (48000.0).tone (level, seconds).samples;
         juce::AudioBuffer<float> block (2, 512);

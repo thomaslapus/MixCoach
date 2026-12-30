@@ -4,10 +4,10 @@
 set -euo pipefail
 
 build="${1:-build/release}"
-component=$(find "$build" -path "*Release/AU/MixCoach.component" -type d | head -1)
+component=$(find "$build" -path "*Release/AU/Mix Visualizer.component" -type d | head -1)
 
 if [[ -z "$component" ]]; then
-    echo "No release build of MixCoach.component found in $build" >&2
+    echo "No release build of Mix Visualizer.component found in $build" >&2
     exit 1
 fi
 
@@ -16,7 +16,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/root"
-ditto "$component" "$work/root/MixCoach.component"
+ditto "$component" "$work/root/Mix Visualizer.component"
 
 # Without this, macOS may update a copy it finds elsewhere instead of installing here.
 pkgbuild --analyze --root "$work/root" "$work/components.plist" > /dev/null
@@ -27,4 +27,4 @@ pkgbuild --root "$work/root" \
     --identifier com.midproductions.mixcoach.pkg \
     --version "$version" \
     --install-location "/Library/Audio/Plug-Ins/Components" \
-    "$build/MixCoach-$version.pkg"
+    "$build/MixVisualizer-$version.pkg"

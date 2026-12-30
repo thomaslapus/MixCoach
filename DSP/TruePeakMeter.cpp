@@ -4,7 +4,7 @@
 #include <cmath>
 #include <numbers>
 
-namespace mixcoach
+namespace mixdsp
 {
 namespace
 {

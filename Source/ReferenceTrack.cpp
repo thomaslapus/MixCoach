@@ -34,9 +34,9 @@ std::shared_ptr<const ReferenceTrack> loadReferenceTrack (const juce::File& file
     const auto channels = juce::jmin (2, static_cast<int> (reader->numChannels));
     juce::AudioBuffer<float> source (channels, length);
 
-    mixcoach::Analyser analyser;
+    mixdsp::Analyser analyser;
     analyser.prepare (reader->sampleRate, channels);
-    auto loudest = mixcoach::LoudnessMeter::silence;
+    auto loudest = mixdsp::LoudnessMeter::silence;
     int loudestEnd = 0;
 
     for (int start = 0; start < length; start += blockSize)

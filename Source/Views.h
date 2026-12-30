@@ -30,6 +30,9 @@ class Panel : public juce::Component
 public:
     explicit Panel (juce::String panelTitle) : title (std::move (panelTitle)) { setTitle (title); }
 
+    /** Fits the panel into the strip beside the visualizer. */
+    void setCompact (bool shouldBeCompact);
+
     void paint (juce::Graphics&) final;
 
 protected:
@@ -37,6 +40,8 @@ protected:
 
     /** Extra text at the right of the title row. */
     virtual juce::String getNote() const   { return {}; }
+
+    bool compact = false;
 
 private:
     juce::String title;
@@ -59,15 +64,15 @@ class SpectrumView final : public Panel
 {
 public:
     SpectrumView() : Panel ("Tone") {}
-    void update (const MeterReadings&, const MixCoachProcessor::ReferenceInfo&);
+    void update (const MeterReadings&, const MixVisualizerProcessor::ReferenceInfo&);
 
 private:
     void paintContent (juce::Graphics&, juce::Rectangle<int>) override;
     juce::String getNote() const override;
 
     MeterReadings readings;
-    MixCoachProcessor::ReferenceInfo reference;
-    mixcoach::SpectrumMeter::Bands live {};
+    MixVisualizerProcessor::ReferenceInfo reference;
+    mixdsp::SpectrumMeter::Bands live {};
 };
 
 class StereoView final : public Panel
@@ -86,7 +91,7 @@ class TimelineView final : public Panel
 {
 public:
     TimelineView() : Panel ("Timeline") {}
-    void update (std::vector<mixcoach::TimelineCell>, float peakLimit);
+    void update (std::vector<mixdsp::TimelineCell>, float peakLimit);
 
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -96,23 +101,28 @@ private:
     juce::String getNote() const override;
     int getVisibleSeconds() const;
 
-    std::vector<mixcoach::TimelineCell> cells;
+    std::vector<mixdsp::TimelineCell> cells;
     juce::Rectangle<int> graph;
     float limit = 0;
     int hovered = -1;
 };
 
-class CoachView final : public Panel
+class CoachView final : public Panel,
+                        public juce::TooltipClient
 {
 public:
     CoachView() : Panel ("Coach") {}
-    void update (std::vector<mixcoach::Advice>, float measuredSeconds, bool hasReference);
+    void update (std::vector<mixdsp::Advice>, float measuredSeconds, bool hasReference);
+
+    /** The full explanation of the advice under the mouse, which has no room in the strip. */
+    juce::String getTooltip() override;
 
 private:
     void paintContent (juce::Graphics&, juce::Rectangle<int>) override;
     juce::String getNote() const override;
 
-    std::vector<mixcoach::Advice> advice;
+    std::vector<mixdsp::Advice> advice;
+    juce::Rectangle<int> rows;
     float seconds = 0;
     bool comparing = false;
 };

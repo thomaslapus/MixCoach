@@ -1,7 +1,7 @@
 #include <Coach.h>
 #include <juce_core/juce_core.h>
 
-using namespace mixcoach;
+using namespace mixdsp;
 
 class CoachTests final : public juce::UnitTest
 {
